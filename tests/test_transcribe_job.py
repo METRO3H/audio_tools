@@ -448,6 +448,25 @@ def test_a_whole_remote_job_writes_the_files_it_receives(tmp_path, remote):
     assert remote.instances[0].job_config["model_size"] == "large-v3"
 
 
+@pytest.mark.parametrize("bad_index", [-1, 2, 0, "1", True, None])
+def test_a_result_for_a_file_index_outside_the_batch_writes_nothing_and_fails(tmp_path, remote, bad_index):
+    # file_index viene del mediador (la red): -1 escribía en el .srt del ÚLTIMO archivo, uno
+    # repetido (0 dos veces) pisaba el anterior, uno fuera de rango cortaba con IndexError.
+    seg = [{"start": 0, "end": 1.0, "text": "texto"}]
+
+    def script(handle):
+        handle({"type": "result", "file_index": 0, "segments": seg})
+        handle({"type": "result", "file_index": bad_index, "segments": [{"start": 0, "end": 1.0, "text": "ajeno"}]})
+        handle({"type": "done", "success": True})
+
+    remote.script = staticmethod(script)
+    _, cap, plan = run_remote(tmp_path, names=("a.mp3", "b.mp3"))
+    assert "ajeno" not in plan.files[0].output.read_text(encoding="utf-8")
+    assert not plan.files[1].output.exists()
+    detail = cap.events[-1][1]
+    assert detail["success"] is False and "índice de archivo" in detail["error"]
+
+
 def test_a_busy_mediator_is_reported_as_the_error(tmp_path, remote):
     remote.create_error = remote_whisper_runner.MediatorBusyError("ya hay un job")
     runner, cap, _ = run_remote(tmp_path)

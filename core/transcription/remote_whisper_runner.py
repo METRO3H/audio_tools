@@ -156,6 +156,18 @@ class RemoteWhisperRunner:
 
             success = True
             last_error: str | None = None  # el último error que mandó el mediador
+            received: set[int] = set()     # índices con resultado ya escrito
+
+            def valid_index(value) -> bool:
+                # file_index viene de la red: se usa para indexar las salidas del lote, así que
+                # un -1, uno fuera de rango o uno repetido escribiría sobre el archivo equivocado.
+                return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < len(configs)
+
+            def protocol_error(value) -> None:
+                nonlocal success, last_error
+                last_error = f"El mediador envió un índice de archivo no válido ({value!r})."
+                on_log(f"[error] {last_error}")
+                success = False
 
             def handle_message(message: dict) -> None:
                 nonlocal success, last_error
@@ -164,7 +176,7 @@ class RemoteWhisperRunner:
                 if msg_type == "log":
                     on_log(message["message"])
                 elif msg_type == "file_start":
-                    if on_file_start:
+                    if on_file_start and valid_index(message.get("file_index")):
                         on_file_start(message["file_index"])
                 elif msg_type == "progress":
                     # ojo: "file_progress" (0-1 del archivo actual), NO
@@ -173,10 +185,15 @@ class RemoteWhisperRunner:
                     if on_progress:
                         on_progress(message["file_progress"])
                 elif msg_type == "result":
+                    index = message.get("file_index")
+                    if not valid_index(index) or index in received:
+                        protocol_error(index)
+                        return
+                    received.add(index)
                     segments = [SimpleSegment(**s) for s in message["segments"]]
                     all_segments.append(segments)
                     if on_file_done:
-                        on_file_done(message["file_index"], segments)
+                        on_file_done(index, segments)
                 elif msg_type == "error":
                     on_log(f"[error] {message['message']}")
                     last_error = str(message["message"])
