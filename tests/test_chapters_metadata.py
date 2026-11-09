@@ -109,7 +109,8 @@ def test_embed_runs_ffmpeg_with_the_expected_arguments_and_replaces_the_file(tmp
     # Tags globales del input 0 (el propio archivo) y capítulos del 1 (el ffmetadata). Con solo
     # `-map_metadata 1`, ffmpeg conservaba los capítulos originales y borraba artist/title.
     assert args == ["ffmpeg", "-y", "-i", str(f), "-i", str(work / "chapters_metadata.txt"),
-                    "-map_metadata", "0", "-map_chapters", "1", "-c", "copy", str(temp)]
+                    "-map", "0", "-map", "-0:d?", "-map_metadata", "0", "-map_chapters", "1",
+                    "-c", "copy", str(temp)]
     assert kwargs["capture_output"] is True
     assert (work / "chapters_metadata.txt").read_text(encoding="utf-8") == EXPECTED
     assert f.read_bytes() == b"CON CAPITULOS"       # reemplazado

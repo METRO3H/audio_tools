@@ -73,6 +73,12 @@ def embed_chapters(
                 str(ffmpeg_bin), "-y",
                 "-i", str(media_file),
                 "-i", str(metadata),
+                # TODAS las pistas del archivo: sin esto ffmpeg elige una por tipo y, como el
+                # resultado reemplaza al original, se perdían audios y subtítulos extra. Menos las
+                # de datos: en mp4/m4a los capítulos viejos son una pista de datos, que no se puede
+                # copiar ("Conversion failed!") y que igual reemplazan los nuevos.
+                "-map", "0",
+                "-map", "-0:d?",
                 # Tags globales (artist, title…) del propio archivo y capítulos del ffmetadata.
                 # Con solo `-map_metadata 1`, ffmpeg copia los capítulos que el archivo ya tenía
                 # (los nuevos no se escriben) y descarta sus tags.
