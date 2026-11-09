@@ -25,13 +25,17 @@ def test_time_formats():
     assert seconds_to_srt_time(0) == "00:00:00,000"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG conocido: round() de los ms puede dar 1000 -> '00:00:00,1000' (timestamp inválido). "
-           "Al corregirlo, este test pasará y xfail estricto avisará para quitar el marcador.",
-)
-def test_time_rounding_never_produces_1000_ms():
-    assert seconds_to_srt_time(0.9996) == "00:00:01,000"
+@pytest.mark.parametrize("seconds, srt, vtt", [
+    (0.9996, "00:00:01,000", "00:00:01.000"),
+    (59.9996, "00:01:00,000", "00:01:00.000"),
+    (3599.9996, "01:00:00,000", "01:00:00.000"),
+    (1.0004, "00:00:01,000", "00:00:01.000"),
+    (1.0006, "00:00:01,001", "00:00:01.001"),
+])
+def test_time_rounding_carries_into_seconds_minutes_and_hours(seconds, srt, vtt):
+    # Antes, round() de solo la parte decimal daba 1000 ms -> "00:00:00,1000" (timestamp inválido).
+    assert seconds_to_srt_time(seconds) == srt
+    assert seconds_to_vtt_time(seconds) == vtt
 
 
 def test_build_srt():

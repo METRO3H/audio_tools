@@ -6,19 +6,25 @@ from core.filenames import SAFE_PATH_LIMIT, utf16_len
 OUTPUT_FORMATS = ["srt", "vtt", "txt"]
 
 
+def _split_time(seconds: float) -> tuple[int, int, int, int]:
+    """
+    (h, m, s, ms). Se redondea UNA vez, a milisegundos totales, y después se divide: redondear
+    solo la parte decimal podía dar 1000 ms (0.9996 -> "00:00:00,1000", timestamp inválido).
+    """
+    total_ms = int(round(seconds * 1000))
+    total_s, ms = divmod(total_ms, 1000)
+    h, rest = divmod(total_s, 3600)
+    m, s = divmod(rest, 60)
+    return h, m, s, ms
+
+
 def seconds_to_srt_time(seconds: float) -> str:
-    h  = int(seconds // 3600)
-    m  = int((seconds % 3600) // 60)
-    s  = int(seconds % 60)
-    ms = int(round((seconds % 1) * 1000))
+    h, m, s, ms = _split_time(seconds)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
 def seconds_to_vtt_time(seconds: float) -> str:
-    h  = int(seconds // 3600)
-    m  = int((seconds % 3600) // 60)
-    s  = int(seconds % 60)
-    ms = int(round((seconds % 1) * 1000))
+    h, m, s, ms = _split_time(seconds)
     return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
 
 
