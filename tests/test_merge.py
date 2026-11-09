@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from core.actions import merge_audio
-from core.actions.merge_audio import MergeAudioAction, resolve_merge
+from core.actions.merge_audio import MergeAudioAction, _clock, resolve_merge
 from core.models import MergeAudioConfig, MergeOptions
 
 
@@ -422,3 +422,39 @@ def test_failure_never_probes_the_duration(tmp_path, embed_calls):
         raise AssertionError("no debe medirse la salida de un job fallido")
 
     assert MergeAudioAction().finalize(plan, False, "ffmpeg", work, probe_duration=must_not_run) is None
+
+
+def test_the_warning_boundary_is_strict(tmp_path, embed_calls):
+    # 10 archivos de 60 s: esperado 600 s, tolerancia exacta 1.0 + 0.1 * 10 = 2.0 s.
+    plan = plan_for(tmp_path, [f"{i}.mp3" for i in range(10)], [60.0] * 10)
+    plan.output_path.parent.mkdir(parents=True, exist_ok=True)
+    plan.output_path.write_bytes(b"x")
+    action = MergeAudioAction()
+    for actual, expect_warning in [(598.0, False), (597.9, True)]:
+        work = tmp_path / f"edge{actual}"
+        work.mkdir()
+        warning = action.finalize(plan, True, "ffmpeg", work, probe_duration=lambda p, a=actual: a)
+        assert (warning is not None) is expect_warning, actual
+
+
+def test_the_warning_uses_hours_when_the_audio_is_long(tmp_path, embed_calls):
+    plan = plan_for(tmp_path, ["a.mp3", "b.mp3"], [3600.0, 1805.0])   # 1:30:05
+    plan.output_path.parent.mkdir(parents=True, exist_ok=True)
+    plan.output_path.write_bytes(b"x")
+    work = tmp_path / "work"
+    work.mkdir()
+    warning = MergeAudioAction().finalize(plan, True, "ffmpeg", work, probe_duration=lambda p: 3725.9)
+    assert warning.startswith("El archivo resultante dura 1:02:05 y se esperaban 1:30:05: ")
+
+
+@pytest.mark.parametrize("seconds, text", [
+    (0, "0:00"),
+    (9.99, "0:09"),
+    (65, "1:05"),
+    (3599, "59:59"),
+    (3600, "1:00:00"),
+    (3600 + 5 * 60 + 7, "1:05:07"),
+    (10 * 3600, "10:00:00"),
+])
+def test_clock_formats_minutes_and_hours(seconds, text):
+    assert _clock(seconds) == text
