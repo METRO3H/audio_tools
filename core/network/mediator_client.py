@@ -14,6 +14,7 @@ requirements.txt del proyecto).
 from __future__ import annotations
 
 import json
+import re
 import threading
 import socket
 from dataclasses import dataclass
@@ -28,6 +29,12 @@ DISCOVERY_PORT = 50505  # debe coincidir con config.UDP_DISCOVERY_PORT del media
 DISCOVERY_TIMEOUT = 2.0
 DEFAULT_HTTP_TIMEOUT = 15.0
 UPLOAD_SLOW_NOTICE_INTERVAL = 1200.0
+
+# job_id y ws_path llegan en la respuesta del mediador y se pegan a URLs: solo se aceptan
+# formas simples (las del mediador real: job_id hex, ws_path "/jobs/<id>/ws"). Así un
+# ws_path como "@otro.host/x" no puede convertir "ws://IP:PORT" + ws_path en otro host.
+_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_WS_PATH = re.compile(r"(?:/[A-Za-z0-9_-]+)+")
 
 class MediatorError(Exception):
     """Error genérico al hablar con el mediador."""
@@ -108,6 +115,11 @@ class MediatorClient:
     @property
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}"
+
+    def _ws_url(self, ws_path) -> str:
+        if not _is_ws_path(ws_path):
+            raise MediatorError(f"El mediador devolvió una respuesta no válida (ws_path {ws_path!r}).")
+        return f"ws://{self.host}:{self.port}{ws_path}"
 
     # ── HTTP — transcripción ─────────────────────────────────────────
 
@@ -204,7 +216,7 @@ class MediatorClient:
         ``request_cancel()`` pueda usarla mientras esto está corriendo
         (normalmente desde otro thread).
         """
-        url = f"ws://{self.host}:{self.port}{ws_path}"
+        url = self._ws_url(ws_path)
         self._ws = ws_lib.create_connection(url, timeout=self._ws_timeout)
         try:
             while True:
@@ -277,7 +289,7 @@ class MediatorClient:
         Lanza MediatorError si la carga falló o si el WS se cerró
         antes de estar listo.
         """
-        url = f"ws://{self.host}:{self.port}{ws_path}"
+        url = self._ws_url(ws_path)
         self._ws = ws_lib.create_connection(url, timeout=self._ws_timeout)
         while True:
             raw = self._ws.recv()
@@ -366,7 +378,19 @@ def _handle_job_creation_response(r: requests.Response) -> dict:
         raise MediatorRejectedError(_safe_detail(r))
 
     r.raise_for_status()
-    return r.json()
+    job = r.json()
+    if not isinstance(job, dict):
+        raise MediatorError("El mediador devolvió una respuesta no válida al crear el job.")
+    job_id, ws_path = job.get("job_id"), job.get("ws_path")
+    if not (isinstance(job_id, str) and _JOB_ID.fullmatch(job_id)) or not _is_ws_path(ws_path):
+        raise MediatorError(
+            f"El mediador devolvió una respuesta no válida (job_id {job_id!r}, ws_path {ws_path!r})."
+        )
+    return job
+
+
+def _is_ws_path(value) -> bool:
+    return isinstance(value, str) and _WS_PATH.fullmatch(value) is not None
 
 
 def _safe_detail(response: requests.Response) -> str:

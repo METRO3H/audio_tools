@@ -82,6 +82,48 @@ def test_201_devuelve_el_json_del_job():
     assert _handle_job_creation_response(_response(201, body)) == body
 
 
+@pytest.mark.parametrize("ws_path", ["/jobs/1a2b3c4d/ws", "/translate/jobs/1a2b3c4d/ws"])
+def test_las_rutas_del_mediador_real_se_aceptan(ws_path):
+    body = {"job_id": "1a2b3c4d", "job_number": 1, "ws_path": ws_path}
+    assert _handle_job_creation_response(_response(201, body)) == body
+
+
+@pytest.mark.parametrize("override", [
+    {"ws_path": "@otro.host:9/x"},          # ws://IP:PORT@otro.host:9/x -> conecta a OTRO host
+    {"ws_path": "//otro.host/x"},
+    {"ws_path": "jobs/x/ws"},                # sin "/" inicial
+    {"ws_path": "/jobs/../admin"},
+    {"ws_path": "/jobs/x/ws?y=1"},
+    {"ws_path": 5},
+    {"job_id": "../../model"},              # se pega en /jobs/{job_id}/files
+    {"job_id": "a/b"},
+    {"job_id": ""},
+    {"job_id": 7},
+    {"ws_path": None},
+])
+def test_una_respuesta_con_rutas_no_validas_es_un_error(override):
+    body = {"job_id": "1a2b3c4d", "job_number": 1, "ws_path": "/jobs/1a2b3c4d/ws", **override}
+    with pytest.raises(mediator_client.MediatorError, match="respuesta no válida"):
+        _handle_job_creation_response(_response(201, body))
+
+
+def test_listen_no_cambia_de_host_por_el_ws_path(monkeypatch):
+    # Defensa en profundidad: aunque llegara un ws_path raro, la URL siempre apunta al mediador.
+    seen = []
+
+    class WS:
+        def recv(self):
+            return json.dumps({"type": "done"})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mediator_client.ws_lib, "create_connection", lambda url, timeout=None: seen.append(url) or WS())
+    with pytest.raises(mediator_client.MediatorError):
+        mediator_client.MediatorClient("192.168.1.20", 8765).listen("@evil.example:9/x", lambda m: None)
+    assert seen == []
+
+
 @pytest.mark.parametrize("detail", [
     "El mediador está ocupado",
     "Ya hay un job EN CURSO desde otra PC",
