@@ -23,11 +23,12 @@ def write_ffmetadata(path: Path, chapters: Iterable[dict]) -> None:
     Escribe `path` con un bloque [CHAPTER] por capítulo.
 
     chapters: [{"title": str, "start": segundos, "end": segundos}, ...]
-    El título se aplana a una sola línea (un salto de línea rompería el formato).
+    El título se aplana a una sola línea (un salto de línea rompería el formato) y se escapan
+    los caracteres especiales de FFMETADATA1 (sin escapar, ffmpeg se comía las barras invertidas).
     """
     lines = [";FFMETADATA1", ""]
     for chapter in chapters:
-        title = " ".join(str(chapter["title"]).split())
+        title = _escape(" ".join(str(chapter["title"]).split()))
         lines += [
             "[CHAPTER]",
             "TIMEBASE=1/1000",
@@ -37,6 +38,15 @@ def write_ffmetadata(path: Path, chapters: Iterable[dict]) -> None:
             "",
         ]
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+_SPECIAL = ("\\", "=", ";", "#")  # la barra invertida primero, para no escapar los escapes nuevos
+
+
+def _escape(value: str) -> str:
+    for ch in _SPECIAL:
+        value = value.replace(ch, "\\" + ch)
+    return value
 
 
 def embed_chapters(

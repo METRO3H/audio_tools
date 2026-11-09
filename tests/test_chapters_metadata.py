@@ -43,6 +43,13 @@ def test_unicode_titles_survive(tmp_path):
     assert "title=第１章：はじめに" in out.read_text(encoding="utf-8")
 
 
+def test_special_characters_in_titles_are_escaped(tmp_path):
+    # FFMETADATA1: `=`, `;`, `#` y `\` van precedidos de `\`. Sin escapar, ffmpeg se comía la `\`.
+    out = tmp_path / "meta.txt"
+    write_ffmetadata(out, [{"title": "a\\b = c; #d", "start": 0, "end": 1}])
+    assert "title=a\\\\b \\= c\\; \\#d\n" in out.read_text(encoding="utf-8")
+
+
 def test_milliseconds_are_rounded_not_truncated(tmp_path):
     # 1.001 * 1000 == 1000.9999999999999 en coma flotante: truncar daría 1000 (1 ms de menos)
     out = tmp_path / "meta.txt"

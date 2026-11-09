@@ -75,3 +75,16 @@ def test_apply_writes_the_translated_titles_and_keeps_tags_and_unchecked_chapter
     assert result == {"applied": [str(media)], "errors": []}
     assert [c["title"] for c in read(media)] == ["Trad1", "Orig2"]
     assert global_tags(media) == {"artist": "ArtistX", "title": "TitleX"}
+
+
+def test_titles_with_ffmetadata_special_characters_survive_the_round_trip(tmp_path):
+    media = make_media(tmp_path, ".mp3")
+    read = lambda p: get_chapters(FFPROBE, p)  # noqa: E731
+    before = read(media)
+    titles = ["C:\\ruta\\uno = 1", "dos; #tres"]
+    ChaptersAction().apply(FFMPEG, [
+        {"path": str(media), "chapters": [
+            {"title": t, "start": c["start"], "end": c["end"]} for t, c in zip(titles, before)
+        ]},
+    ], get_chapters=read)
+    assert [c["title"] for c in read(media)] == titles
