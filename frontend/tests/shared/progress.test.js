@@ -165,3 +165,78 @@ describe("progress store: logs por archivo", () => {
    });
 });
 
+
+describe("progress store: audiotools:file", () => {
+   it("registra cada archivo en su índice con su estado", () => {
+      emit("audiotools:file", { job_id: "J1", index: 1, done: false, started_at: 10 });
+      emit("audiotools:file", { job_id: "J1", index: 0, done: true, elapsed: 3 });
+      expect(progress.files[0]).toEqual({ index: 0, done: true });
+      expect(progress.files[1]).toEqual({ index: 1, done: false });
+   });
+
+   it("un evento posterior del mismo índice lo reemplaza", () => {
+      emit("audiotools:file", { job_id: "J1", index: 0, done: false });
+      emit("audiotools:file", { job_id: "J1", index: 0, done: true });
+      expect(progress.files).toEqual([{ index: 0, done: true }]);
+   });
+
+   it("se descarta si es de otro job", () => {
+      emit("audiotools:file", { job_id: "otro", index: 0, done: true });
+      expect(progress.files).toEqual([]);
+   });
+
+   it("se descarta si no hay nada corriendo", () => {
+      progress.running = false;
+      emit("audiotools:file", { job_id: "J1", index: 0, done: true });
+      expect(progress.files).toEqual([]);
+   });
+});
+
+describe("progress store: ramas de start, progress y done", () => {
+   it("un start de otro job no toca total ni startTime", () => {
+      emit("audiotools:start", { job_id: "otro", total: 9 });
+      expect(progress.total).toBe(0);
+      expect(progress.startTime).toBeNull();
+   });
+
+   it("start fija startTime con la hora actual y no lo pisa en un segundo start", () => {
+      const now = Date.now();
+      emit("audiotools:start", { job_id: "J1", total: 2 });
+      const first = progress.startTime;
+      expect(typeof first).toBe("number");
+      expect(first).toBeGreaterThanOrEqual(now);
+      progress.startTime = 1234;
+      emit("audiotools:start", { job_id: "J1" });
+      expect(progress.startTime).toBe(1234);
+      expect(progress.total).toBe(2);
+   });
+
+   it("progress con running=false se ignora", () => {
+      progress.running = false;
+      emit("audiotools:progress", { job_id: "J1", value: 0.7 });
+      expect(progress.value).toBe(0);
+   });
+
+   it("done fallido conserva el value que llevaba", () => {
+      emit("audiotools:progress", { job_id: "J1", value: 0.4 });
+      emit("audiotools:done", { job_id: "J1", success: false, error: "x" });
+      expect(progress.value).toBe(0.4);
+   });
+
+   it("done usa el elapsed del backend, redondeado", () => {
+      progress.startTime = Date.now() - 50_000;
+      emit("audiotools:done", { job_id: "J1", success: true, elapsed: 12.6 });
+      expect(progress.elapsed).toBe(13);
+   });
+
+   it("done sin elapsed lo calcula desde startTime en segundos", () => {
+      progress.startTime = Date.now() - 42_000;
+      emit("audiotools:done", { job_id: "J1", success: true });
+      expect(progress.elapsed).toBe(42);
+   });
+
+   it("done sin elapsed ni startTime deja elapsed en 0", () => {
+      emit("audiotools:done", { job_id: "J1", success: true });
+      expect(progress.elapsed).toBe(0);
+   });
+});
