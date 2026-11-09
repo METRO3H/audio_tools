@@ -1,0 +1,94 @@
+---
+name: repo-improve
+description: Audita el repo por dimensiones y aplica, sin pedir confirmación, solo las mejoras que superan una rúbrica de decisión y todas las puertas de verificación. Trabaja en refactor/v5, es pausable y reanudable, y termina con un informe. Usar con /repo-improve [dimensión|next].
+---
+
+# repo-improve — mejora sistemática y autónoma del repo
+
+Argumento: una dimensión (`D1`…`D6`) o `next` (la primera sin terminar según el estado). Responder y
+escribir el informe en **español**; commits en **inglés**.
+
+La autonomía de este skill es **explícita y acotada**: reemplaza la regla de "no commitear sin
+pedirlo" solo para commits en `refactor/v5`. Nunca `push`, `merge`, `rebase` ni `reset`.
+
+## 0. Antes de tocar nada (si algo falla, parar y escribir el motivo en el estado)
+
+1. Leer `CLAUDE.md` completo.
+2. `git branch --show-current` debe ser `refactor/v5` y `git status --short` debe estar limpio, salvo
+   `CLAUDE.md`, `.claude/` y `.claude/improve/`.
+3. Correr la batería. Debe dar la línea base de `CLAUDE.md`. Si no, parar: no mejorar sobre una base rota.
+4. Leer el uso con `mcp__ccd_session_mgmt__get_usage` (cargarlo con ToolSearch si hace falta). Si la
+   ventana de 5 horas supera el **50%** al empezar, no auditar: escribir el estado y avisar cuándo se reinicia.
+5. Si existe `.claude/improve/STATE.md`, **reanudar** desde ahí; si no, crearlo.
+
+## 1. Presupuesto y parada
+
+- Máximo **8 mejoras aplicadas** por corrida y **2 agentes en paralelo** como mucho.
+- Releer el uso antes de cada mejora. Con la ventana de 5 horas **≥ 80%**: terminar la mejora en curso
+  (o revertirla si no llegó a verificarse), actualizar el estado, escribir el informe y parar.
+- Modelos: sesión principal en Opus 5.5 con esfuerzo `medium` (decide y aplica). Auditores como
+  subagentes `Explore` con `model: "sonnet"`; inventarios triviales con `model: "haiku"`.
+
+## 2. Dimensiones (una por tanda)
+
+| Id | Qué buscar | Pistas del repo |
+|---|---|---|
+| D1 | Duplicación y archivos grandes con responsabilidades mezcladas | `api.py`, `core/models.py`, `model_manager.py`, `TranslateFilenamesView.svelte`, `TranslateSrtView.svelte` |
+| D2 | Bugs y casos límite en `core/` (cancelación, rutas, hilos, errores tragados) | runners, `jobs.py`, `core/network/` |
+| D3 | Huecos de tests y aserciones débiles (mutaciones que sobreviven) | vistas sin test propio, `core/actions/` |
+| D4 | Documentación y comentarios desactualizados o contradictorios | docstring de `api.py`, `README.md` |
+| D5 | Consistencia del frontend: patrones a mano donde existe un primitivo compartido, a11y | `useToolRun`, `persisted`, `Modal` |
+| D6 | Seguridad y robustez: `subprocess`, rutas, temporales, entradas del usuario | `api.py`, `core/ffmpeg*`, `util/` |
+
+## 3. Auditar
+
+Cada auditor devuelve hallazgos con **evidencia**: `archivo:línea`, qué pasa y cómo comprobarlo. Sin
+evidencia no es un hallazgo. **La sesión principal verifica cada hallazgo** (lee el código real o lo
+reproduce con un test) antes de puntuarlo: se descartan falsos positivos y se anotan como `descartado`.
+
+## 4. Rúbrica de decisión
+
+Puntuar de 1 a 5: **impacto**, **riesgo** (5 = más riesgo), **confianza**; y **esfuerzo** S/M/L.
+
+Se aplica **solo si**: confianza ≥ 4, riesgo ≤ 2, impacto ≥ 3, esfuerzo ≤ M y **no** está en la lista
+de vedados. Todo lo demás va al informe como `requiere decisión`.
+
+Si hay más de una forma de arreglarlo, escribir las dos y elegir por este orden: (1) no cambia
+contratos, (2) menos archivos tocados, (3) más fácil de revertir, (4) más cobertura de tests. Anotar
+la opción descartada y por qué.
+
+**Vedados (nunca se aplican solos):**
+- Cambios visibles en la UI que requieren verlos en la app (foco, capa superior, estilos, scroll).
+- Nombres o payloads de eventos `audiotools:*` y firmas públicas de `api.py`.
+- Claves de `localStorage`, esquema de `stats_db.py` y cualquier dato de usuario persistido.
+- Dependencias, valores por defecto de `config.py`, borrar archivos, tocar `models/` o `ffmpeg/`.
+- Cualquier cosa que no se pueda cubrir con un test automático.
+
+## 5. Aplicar (una mejora a la vez)
+
+1. Tests de caracterización antes de mover código (refactors).
+2. Cambio mínimo; releer cada archivo antes de editarlo.
+3. Batería completa. 4. Una mutación con `Edit` sobre la lógica nueva (ver `CLAUDE.md`).
+5. Si **cualquier** puerta falla, o la mutación sobrevive y no se puede cubrir: revertir solo ese
+   cambio con `git restore <rutas>` (y borrar a mano los archivos nuevos que haya creado), marcarlo
+   `fallido` en el estado con el motivo, y seguir con el siguiente. No insistir más de una vez.
+6. Si todo pasa: `git add <rutas>` explícitas y **un commit por mejora**
+   (`<tipo>(<scope>): …` en inglés, cuerpo breve con el porqué, y la línea `Co-Authored-By` que
+   indique el entorno). Registrar el hash en el estado.
+
+## 6. Estado: `.claude/improve/STATE.md` (no se commitea ni se agrega con `git add`)
+
+Tabla con una fila por hallazgo: `id | dimensión | archivo:línea | evidencia | impacto/riesgo/confianza/esfuerzo | decisión | estado | commit`.
+Más: dimensión en curso, mejoras aplicadas en esta corrida y último uso leído. Actualizarlo después de
+cada hallazgo y de cada mejora, para que cortar la sesión en cualquier punto no pierda nada.
+
+## 7. Informe: `.claude/improve/REPORT.md`
+
+1. **Aplicado**: commit, qué cambió, qué se ganó (líneas, duplicación, tests nuevos, riesgo evitado).
+2. **Descartado**: falsos positivos y opciones no elegidas, con el motivo.
+3. **Requiere decisión**: hallazgos fuera de la rúbrica, con la recomendación y el costo de cada opción.
+4. **A probar a mano en la app**: todo lo visible que no cubre jsdom.
+5. **Fallidos** y por qué. 6. Uso consumido y qué dimensión sigue.
+
+Cerrar el turno con un resumen de 5 líneas y la ruta del informe. No presentar el informe como si
+lo no verificado lo estuviera.
