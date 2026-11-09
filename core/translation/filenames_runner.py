@@ -172,8 +172,14 @@ class FilenameTranslateRunner(BaseTranslationRunner):
         """
         ordered = sorted(renames, key=lambda r: len(Path(r[0]).parts), reverse=True)
         renamed, errors = [], []
-        for old_path_str, new_name in ordered:
+        for old_path_str, typed_name in ordered:
             old_path = Path(old_path_str)
+            # El nombre puede venir editado a mano en la vista previa: se limpia igual que los
+            # traducidos, así ningún separador ("..\x", "C:\...", "a/b") lo saca de su carpeta.
+            new_name = sanitize_name(str(typed_name))
+            if new_name in ("", ".", "..") or Path(new_name).name != new_name:
+                errors.append({"path": str(old_path), "error": f"Nombre no válido: «{typed_name}»."})
+                continue
             if new_name == old_path.name:
                 # Mismo nombre (el modelo no lo tradujo o el usuario no lo editó): no hay nada que
                 # hacer. Sin esto, _unique_path encuentra al propio archivo y lo pasa a "x (2)".

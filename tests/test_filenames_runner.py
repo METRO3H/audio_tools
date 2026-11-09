@@ -79,6 +79,35 @@ def test_apply_renames_allows_a_change_of_case_only(tmp_path):
     assert result == {"renamed": [{"old": str(src), "new": str(tmp_path / "foo.txt")}], "errors": []}
 
 
+@pytest.mark.parametrize("typed, expected", [
+    ("..\\fuera.txt", "..-fuera.txt"),
+    ("../fuera.txt", "..-fuera.txt"),
+    ("AC/DC.txt", "AC-DC.txt"),
+    ("C:\\Windows\\x.txt", "C - -Windows-x.txt"),
+])
+def test_apply_renames_keeps_an_edited_name_inside_its_folder(tmp_path, typed, expected):
+    # El nombre que el usuario edita en la vista previa llega tal cual: se limpia igual que los
+    # traducidos (sanitize_name), así un separador nunca saca el archivo de su carpeta.
+    folder = tmp_path / "serie"
+    folder.mkdir()
+    src = folder / "a.txt"
+    src.write_text("x")
+    result = FilenameTranslateRunner().apply_renames([(str(src), typed)])
+    assert [p.name for p in folder.iterdir()] == [expected]
+    assert [p.name for p in tmp_path.iterdir()] == ["serie"]
+    assert result["errors"] == []
+
+
+@pytest.mark.parametrize("typed", ["", "   ", ".", "..", "???"])
+def test_apply_renames_rejects_a_name_that_is_not_a_name(tmp_path, typed):
+    src = tmp_path / "a.txt"
+    src.write_text("x")
+    result = FilenameTranslateRunner().apply_renames([(str(src), typed)])
+    assert src.exists()
+    assert result["renamed"] == []
+    assert len(result["errors"]) == 1 and result["errors"][0]["path"] == str(src)
+
+
 def test_apply_renames_still_avoids_a_different_file_with_that_name(tmp_path):
     (tmp_path / "taken.txt").write_text("otro")
     src = tmp_path / "src.txt"
