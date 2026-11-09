@@ -145,6 +145,42 @@ def test_cancelling_is_reported_as_cancelled_with_no_preview():
     assert cap.of("audiotools:translation:preview_ready") == []
 
 
+def _run_with(runner):
+    opts = FilenamesOptions.from_dict({"files": FILES, "model": "fake.gguf"})
+    cap = Capture()
+    run_translate_filenames_job(runner, opts, cap.job_events, cap.emit)
+    wait_for_done(cap)
+    return cap
+
+
+def test_a_cancel_from_before_the_run_does_not_cancel_it():
+    # api.cancel() cancela TODOS los runners, también este, aunque el job cancelado sea otro
+    # (Merge, Transcribe...). La siguiente vista previa de nombres no debe nacer cancelada.
+    runner = FilenameTranslateRunner(backend=FakeBackend())
+    runner.cancel()
+    cap = _run_with(runner)
+    done = cap.of("audiotools:done")[0]
+    assert done["success"] is True and done["cancelled"] is False
+    assert cap.of("audiotools:translation:preview_ready")[0]["files"][0]["translated_name"] == "Translated"
+
+
+def test_a_new_run_after_a_cancelled_one_translates_again():
+    holder = {"cancel": True}
+
+    def respond(n):
+        if holder.pop("cancel", False):
+            runner.cancel()
+        return "0: Translated"
+
+    runner = FilenameTranslateRunner(backend=FakeBackend(respond=respond))
+    first = _run_with(runner)
+    assert first.of("audiotools:done")[0]["cancelled"] is True
+
+    second = _run_with(runner)
+    assert second.of("audiotools:done")[0]["success"] is True
+    assert len(second.of("audiotools:translation:preview_ready")) == 1
+
+
 def test_a_backend_failure_is_reported_as_an_error_not_an_exception():
     class BrokenBackend(FakeBackend):
         def load(self, model, n_gpu_layers, n_ctx):

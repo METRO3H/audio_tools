@@ -82,6 +82,10 @@ class FilenameTranslateRunner(BaseTranslationRunner):
         lista de entrada con "translated_name" agregado — igual al nombre
         original si needs_translation era False.
         """
+        # Cada corrida arranca sin cancelar (como TranslateRunner/ChaptersTranslateRunner):
+        # api.cancel() cancela todos los runners, también este, aunque el job cancelado sea otro.
+        self._cancelled = False
+
         def log(msg):
             if on_log: on_log(msg)
 
