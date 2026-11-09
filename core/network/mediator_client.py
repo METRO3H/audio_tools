@@ -70,10 +70,15 @@ def discover_mediator(timeout: float = DISCOVERY_TIMEOUT) -> DiscoveredMediator 
     except (ValueError, UnicodeDecodeError):
         return None
 
-    if payload.get("service") != "audiotools-mediator":
+    # Cualquier equipo de la red puede contestar al broadcast: lo que no tenga la forma
+    # esperada se ignora (api._check_mediator promete no lanzar nunca).
+    if not isinstance(payload, dict) or payload.get("service") != "audiotools-mediator":
+        return None
+    port = payload.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
         return None
 
-    return DiscoveredMediator(host=addr[0], port=int(payload["port"]))
+    return DiscoveredMediator(host=addr[0], port=port)
 
 
 class MediatorClient:

@@ -1,15 +1,72 @@
-"""Clasificación de las respuestas del mediador al crear un job (sin red)."""
+"""Respuestas del mediador: creación de jobs y descubrimiento UDP (sin red)."""
 
 import json
 
 import pytest
 import requests
 
+from core.network import mediator_client
 from core.network.mediator_client import (
+    DiscoveredMediator,
     MediatorBusyError,
     MediatorRejectedError,
     _handle_job_creation_response,
+    discover_mediator,
 )
+
+
+class FakeSocket:
+    """Sustituye socket.socket en discover_mediator: contesta `reply` desde 10.0.0.5."""
+
+    reply = b""
+
+    def __init__(self, *a, **k):
+        pass
+
+    def setsockopt(self, *a):
+        pass
+
+    def settimeout(self, t):
+        pass
+
+    def sendto(self, data, addr):
+        pass
+
+    def recvfrom(self, n):
+        return FakeSocket.reply, ("10.0.0.5", 50000)
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def udp(monkeypatch):
+    monkeypatch.setattr(mediator_client.socket, "socket", FakeSocket)
+    return FakeSocket
+
+
+def test_discovery_returns_the_mediator_that_answered(udp):
+    udp.reply = json.dumps({"service": "audiotools-mediator", "port": 8765}).encode()
+    assert discover_mediator() == DiscoveredMediator(host="10.0.0.5", port=8765)
+
+
+@pytest.mark.parametrize("reply", [
+    b"no es json",
+    b"\xff\xfe",
+    b"[]",
+    b'"texto"',
+    b'{"service": "otro", "port": 1}',
+    b'{"service": "audiotools-mediator"}',
+    b'{"service": "audiotools-mediator", "port": "ochenta"}',
+    b'{"service": "audiotools-mediator", "port": null}',
+    b'{"service": "audiotools-mediator", "port": 0}',
+    b'{"service": "audiotools-mediator", "port": 70000}',
+])
+def test_discovery_ignores_any_invalid_answer(udp, reply):
+    # Cualquier equipo de la red puede contestar al broadcast: una respuesta rara no debe
+    # lanzar (api._check_mediator la llama fuera de su try y promete no lanzar nunca).
+    udp.reply = reply
+    assert discover_mediator() is None
 
 
 def _response(status: int, body) -> requests.Response:
