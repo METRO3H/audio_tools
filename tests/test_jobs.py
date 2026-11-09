@@ -300,6 +300,19 @@ def test_done_includes_warning_only_when_given():
     }
 
 
+def test_done_includes_elapsed_only_when_given_even_if_zero():
+    log, emit = recorder()
+    ev = JobEvents(emit, tool="translate", job_id="j1")
+    ev.done(True)
+    ev.done(True, elapsed=0.0)
+    ev.done(False, cancelled=True, elapsed=12.5)
+    assert "elapsed" not in log[0][1]
+    assert log[1][1]["elapsed"] == 0.0
+    assert log[2][1] == {
+        "job_id": "j1", "tool": "translate", "success": False, "cancelled": True, "elapsed": 12.5,
+    }
+
+
 # ── locate_progress (un comando, varios elementos) ───────────────────────
 
 
