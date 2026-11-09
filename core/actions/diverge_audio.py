@@ -14,6 +14,7 @@ _FORMAT_CODEC: dict[str, str] = {
     "m4a":  "aac",
     "ogg":  "libvorbis",
     "flac": "flac",
+    "opus": "libopus",
 }
 
 

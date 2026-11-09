@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from core import formats
 from core.actions.diverge_audio import DivergeAudioAction
 from core.models import DivergeAudioConfig
 
@@ -99,6 +100,20 @@ def test_args_different_format_picks_codec(action, tmp_path):
     args = action.build_args_list(cfg, duration=60)[0]
     assert args[args.index("-vn"):args.index("-vn") + 3] == ["-vn", "-c:a", "pcm_s16le"]
     assert args[-1].endswith("[1] Proj.wav")
+
+
+_EXPECTED_CODECS = {
+    "mp3": "libmp3lame", "wav": "pcm_s16le", "aac": "aac", "m4a": "aac",
+    "ogg": "libvorbis", "flac": "flac", "opus": "libopus",
+}
+
+
+@pytest.mark.parametrize("fmt", formats.AUDIO_OUTPUT_FORMATS)
+def test_every_offered_audio_format_converts_with_an_explicit_codec(action, tmp_path, fmt):
+    # Un formato ofrecido en la UI sin codec caía en `-c:a copy`, que falla al cambiar de contenedor.
+    cfg = _config(tmp_path, input_file=tmp_path / "Proj.mka", output_format=fmt)
+    args = action.build_args_list(cfg, duration=60)[0]
+    assert args[args.index("-vn"):args.index("-vn") + 3] == ["-vn", "-c:a", _EXPECTED_CODECS[fmt]]
 
 
 def test_args_with_chapters_use_titles_and_chapter_times(action, tmp_path):
