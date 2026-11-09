@@ -288,3 +288,14 @@ def test_cancelling_is_reported_as_cancelled_not_as_an_error(tmp_path):
     assert done["success"] is False and done["cancelled"] is True
     assert "error" not in done
     assert plan.files[0].output.exists() and not plan.files[1].output.exists()
+
+
+def test_a_blank_line_inside_a_translation_does_not_split_the_srt_entry(tmp_path):
+    # Si el modelo mete una línea vacía dentro de una entrada, el .srt escrito tendría un bloque
+    # partido: cualquier reproductor (y parse_srt) toma la línea vacía como fin del subtítulo y
+    # descarta lo que sigue.
+    from core.translation.srt import parse_srt
+    backend = FakeBackend(respond=lambda n: "1: Hello there\n\n   \nmy dear friend")
+    _, _, plan = run_job(tmp_path, backend=backend)
+    [entry] = parse_srt(plan.files[0].output)
+    assert entry.lines == ["Hello there", "my dear friend"]

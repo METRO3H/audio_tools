@@ -403,7 +403,10 @@ class TranslateRunner(BaseTranslationRunner):
                     by_id = {t["id"]: t["text"] for t in all_translated}
                     for entry in entries:
                         if entry.index in by_id:
-                            entry.lines = by_id[entry.index].splitlines() or entry.lines
+                            # Sin líneas en blanco: una vacía dentro de la entrada la partiría en
+                            # el .srt y los reproductores descartarían lo que sigue.
+                            lines = [l for l in by_id[entry.index].splitlines() if l.strip()]
+                            entry.lines = lines or entry.lines
 
                     output_srt.parent.mkdir(parents=True, exist_ok=True)
                     write_srt(output_srt, entries)
