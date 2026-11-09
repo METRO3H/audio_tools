@@ -1,12 +1,18 @@
 ---
 name: repo-improve
-description: Audita el repo por dimensiones y aplica, sin pedir confirmación, solo las mejoras que superan una rúbrica de decisión y todas las puertas de verificación. Trabaja en refactor/v5, es pausable y reanudable, y termina con un informe. Usar con /repo-improve [dimensión|next].
+description: Audita el repo por dimensiones y aplica, sin pedir confirmación, solo las mejoras que superan una rúbrica de decisión y todas las puertas de verificación. Trabaja en refactor/v5, es pausable y reanudable, y termina con un informe. Usar con /repo-improve [dimensión|next]; sin argumento equivale a next.
 ---
 
 # repo-improve — mejora sistemática y autónoma del repo
 
-Argumento: una dimensión (`D1`…`D6`) o `next` (la primera sin terminar según el estado). Responder y
-escribir el informe en **español**; commits en **inglés**.
+Argumento: una dimensión (`D1`…`D6`) o `next`. **Sin argumento equivale a `next`**: la primera dimensión
+sin terminar según el estado, recorriéndolas en este orden (no en el orden numérico):
+
+**D3 → D2 → D6 → D1 → D5 → D4**
+
+Primero los tests (red de seguridad), después los defectos reales, después los refactores grandes
+(ya con red), y la documentación al final, para que describa el código definitivo y no haya que
+rehacerla. Responder y escribir el informe en **español**; commits en **inglés**.
 
 La autonomía de este skill es **explícita y acotada**: reemplaza la regla de "no commitear sin
 pedirlo" solo para commits en `refactor/v5`. Nunca `push`, `merge`, `rebase` ni `reset`.
