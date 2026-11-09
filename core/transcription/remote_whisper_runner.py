@@ -189,8 +189,13 @@ class RemoteWhisperRunner:
                 # "file_received" no tiene equivalente local — se ignora.
 
             self._client.listen(job["ws_path"], handle_message)
+            if self._cancelled:
+                # El usuario canceló y la conexión no se cortó (p. ej. durante la última subida,
+                # cuando request_cancel() aún no tenía socket): sigue siendo una cancelación, y
+                # api.py/job_cancelled() la leen de was_cancelled, no de esta variable local.
+                self.was_cancelled = True
             ok = success and not self._cancelled
-            cancelled = self._cancelled or self.was_cancelled
+            cancelled = self.was_cancelled
             error = None if (ok or cancelled) else (last_error or "El mediador terminó sin completar la transcripción.")
             on_done(ok, all_segments, error)
 

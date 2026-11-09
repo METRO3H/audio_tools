@@ -506,3 +506,31 @@ def test_a_connection_that_drops_because_the_user_cancelled_is_not_an_error(tmp_
     assert finished.wait(10)
     detail = cap.events[-1][1]
     assert (detail["success"], detail["cancelled"]) == (False, True) and "error" not in detail
+
+
+@pytest.mark.parametrize("cancel_in", ["upload", "listen"])
+def test_cancelling_while_the_connection_stays_open_is_reported_as_cancelled(tmp_path, remote, monkeypatch, cancel_in):
+    # Si el WebSocket no se corta (p. ej. se cancela durante la subida del último archivo, cuando
+    # request_cancel() aún no tiene socket), el mediador cierra normal: antes salía
+    # success:false, cancelled:false y sin error — un fallo mudo en vez de una cancelación.
+    runner_box = {}
+    if cancel_in == "upload":
+        monkeypatch.setattr(remote, "upload_file", lambda self, *a, **k: runner_box["runner"].cancel())
+        remote.script = staticmethod(lambda handle: handle({"type": "done", "success": True}))
+    else:
+        def script(handle):
+            runner_box["runner"].cancel()
+            handle({"type": "done", "success": True})
+        remote.script = staticmethod(script)
+
+    runner = remote_whisper_runner.RemoteWhisperRunner("10.0.0.5", 9000)
+    runner_box["runner"] = runner
+    make_audio(tmp_path, "a.mp3")
+    target = {"mode": "remote", "host": "10.0.0.5", "port": 9000}
+    configs = resolve_transcribe(options(tmp_path, durations=[2.0], target=target), Probe())
+    cap, finished = Capture(), threading.Event()
+    run_transcription(runner, configs, TranscribeAction().plan(configs), cap.job_events, cap.emit_file_log, finished.set)
+    assert finished.wait(10)
+    detail = cap.events[-1][1]
+    assert (detail["success"], detail["cancelled"]) == (False, True) and "error" not in detail
+    assert runner.was_cancelled is True
