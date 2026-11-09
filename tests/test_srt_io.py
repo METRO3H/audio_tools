@@ -1,3 +1,5 @@
+import pytest
+
 from core.translation.srt import SubtitleEntry, parse_srt, write_srt
 
 SAMPLE = (
@@ -47,3 +49,18 @@ def test_write_then_parse_roundtrip(tmp_path):
         "2\n00:00:01,000 --> 00:00:02,000\nTwo\nlines\n"
     )
     assert parse_srt(p) == entries
+
+
+# Separadores que no son exactamente "\n\n": línea "en blanco" con espacios, tab o espacio
+# ideográfico (U+3000, común en subtítulos japoneses), varias líneas vacías seguidas, y CRLF.
+@pytest.mark.parametrize("sep", ["\n \n", "\n\t\n", "\n　\n", "\n\n\n\n", "\r\n  \r\n"])
+def test_a_blank_line_with_whitespace_still_separates_entries(tmp_path, sep):
+    p = tmp_path / "a.srt"
+    p.write_bytes((
+        "1\n00:00:00,000 --> 00:00:01,000\nHola" + sep
+        + "2\n00:00:01,000 --> 00:00:02,000\nAdios\n\n"
+        + "3\n00:00:02,000 --> 00:00:03,000\nTres"
+    ).encode("utf-8"))
+    entries = parse_srt(p)
+    assert [(e.index, e.lines) for e in entries] == [(1, ["Hola"]), (2, ["Adios"]), (3, ["Tres"])]
+    assert entries[1].timestamp == "00:00:01,000 --> 00:00:02,000"
