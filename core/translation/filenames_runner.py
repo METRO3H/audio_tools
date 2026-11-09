@@ -173,6 +173,10 @@ class FilenameTranslateRunner(BaseTranslationRunner):
         renamed, errors = [], []
         for old_path_str, new_name in ordered:
             old_path = Path(old_path_str)
+            if new_name == old_path.name:
+                # Mismo nombre (el modelo no lo tradujo o el usuario no lo editó): no hay nada que
+                # hacer. Sin esto, _unique_path encuentra al propio archivo y lo pasa a "x (2)".
+                continue
             try:
                 new_path = self._unique_path(old_path.parent / new_name)
                 old_path.rename(new_path)

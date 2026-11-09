@@ -54,6 +54,21 @@ def test_apply_renames_resolves_collisions_and_reports_errors(tmp_path):
     assert len(result["errors"]) == 1 and result["errors"][0]["path"].endswith("missing.txt")
 
 
+def test_apply_renames_leaves_alone_a_file_whose_name_does_not_change(tmp_path):
+    # Pasa cuando el modelo no pudo traducir (deja el original) o el usuario no editó el nombre:
+    # antes _unique_path encontraba al propio archivo y lo renombraba a "same (2).txt".
+    same = tmp_path / "same.txt"
+    same.write_text("x")
+    other = tmp_path / "otro.txt"
+    other.write_text("y")
+
+    result = FilenameTranslateRunner().apply_renames([(str(same), "same.txt"), (str(other), "nuevo.txt")])
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["nuevo.txt", "same.txt"]
+    assert same.read_text() == "x"
+    assert result == {"renamed": [{"old": str(other), "new": str(tmp_path / "nuevo.txt")}], "errors": []}
+
+
 def test_scan_flags_non_english_names_and_ignores_extension(tmp_path):
     (tmp_path / "こんにちは世界.mp3").write_text("")
     (tmp_path / "hello world.mp3").write_text("")
