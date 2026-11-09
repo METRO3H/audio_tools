@@ -237,6 +237,38 @@ def test_ffmpeg_runner_was_cancelled_lifecycle():
     assert runner.was_cancelled is False
 
 
+def test_cancel_survives_the_process_ending_while_it_runs():
+    # El `finally` del hilo pone _process = None en cualquier momento. Si cancel() lee el
+    # atributo dos veces, puede ver el proceso y después None -> AttributeError, y api.cancel()
+    # (que lo llama primero) no llegaría a cancelar los demás runners.
+    class Proc:
+        terminated = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            Proc.terminated = True
+
+    class RacyRunner(FFmpegRunner):
+        reads = 0
+
+        @property
+        def _process(self):
+            RacyRunner.reads += 1
+            return Proc() if RacyRunner.reads == 1 else None
+
+        @_process.setter
+        def _process(self, value):
+            pass
+
+    runner = RacyRunner("ffmpeg")
+    RacyRunner.reads = 0
+    runner.cancel()
+    assert runner.was_cancelled is True
+    assert Proc.terminated is True
+
+
 def run_and_cancel_during(monkeypatch, cancel_on_call, outcomes):
     """Corre 2 comandos con el FFmpegRunner real; llama a runner.cancel() durante el comando N."""
     runner = FFmpegRunner("ffmpeg")

@@ -51,8 +51,10 @@ class FFmpegRunner:
 
     def cancel(self) -> None:
         self._cancelled = True
-        if self._process and self._process.poll() is None:
-            self._process.terminate()
+        # Una sola lectura: el `finally` del hilo puede poner _process = None entre dos accesos.
+        proc = self._process
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
 
     @property
     def was_cancelled(self) -> bool:
