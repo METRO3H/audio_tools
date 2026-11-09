@@ -101,6 +101,63 @@ def test_majority_bad_retries_full_block_but_keeps_lines_that_were_already_good(
     assert texts(result) == {1: "Good day everyone", 2: "Thank you very much", 3: "Fine thanks a lot"}
 
 
+def _parts(call):
+    """(contexto, bloque) del mensaje de usuario; sin contexto el mensaje es solo el bloque."""
+    content = call["messages"][1]["content"]
+    if "[Block to translate]:" not in content:
+        return "", content
+    before, block = content.split("[Block to translate]:")
+    return before, block
+
+
+LINES4 = [{"id": i, "text": t} for i, t in enumerate("あいうえ", start=1)]
+
+
+def test_exactly_half_bad_retries_each_separate_run_not_the_full_block():
+    first = (
+        "1: Konnichiwa minna\n2: Hello my dear friends\n"
+        "3: Arigatou gozaimasu\n4: Thank you very much indeed"
+    )
+    mgr, backend = manager([first, "1: Good day everyone", "3: Thank you so much"])
+    result, stats = mgr.translate_block(LINES4, "", "SYS", temperature=0.3, source_language="japanese")
+
+    assert stats["full_block_retried"] is False
+    assert stats["model_calls"] == 3                # 1er intento + un reintento por tramo
+    assert texts(result) == {
+        1: "Good day everyone", 2: "Hello my dear friends",
+        3: "Thank you so much", 4: "Thank you very much indeed",
+    }
+    ctx1, block1 = _parts(backend.calls[1])
+    ctx2, block2 = _parts(backend.calls[2])
+    assert ctx1 == ""                               # el 1er tramo no tiene buenas antes
+    assert "1: " in block1 and "3: " not in block1
+    assert "3: " in block2 and "1: " not in block2
+    # el contexto del 2do tramo lleva las buenas anteriores, no la línea mala 1
+    assert "2: Hello my dear friends" in ctx2 and "Konnichiwa" not in ctx2
+
+
+def test_run_context_keeps_only_the_last_context_lines_of_input_plus_good_ones():
+    assert config.TRANSLATION_CONTEXT_LINES == 4   # el caso está armado para este valor
+    context = "ctx uno\nctx dos\nctx tres\nctx cuatro"
+    first = "1: Good morning to you all\n2: Hello my dear friends\n3: Konnichiwa minna"
+    mgr, backend = manager([first, "3: Good day everyone"])
+    mgr.translate_block(LINES, context, "SYS", temperature=0.3, source_language="japanese")
+
+    ctx, _ = _parts(backend.calls[1])
+    for kept in ("ctx tres", "ctx cuatro", "1: Good morning to you all", "2: Hello my dear friends"):
+        assert kept in ctx
+    for dropped in ("ctx uno", "ctx dos"):
+        assert dropped not in ctx
+
+
+def test_retry_temperature_is_capped_at_one():
+    first = "1: Good morning to you all\n2: Konnichiwa minna\n3: Thank you very much indeed"
+    mgr, backend = manager([first, "2: Good day everyone"])
+    mgr.translate_block(LINES, "", "SYS", temperature=0.95, source_language="japanese")
+    assert backend.calls[0]["temperature"] == 0.95
+    assert backend.calls[1]["temperature"] == 1.0
+
+
 def test_unrecoverable_line_keeps_last_llm_result_when_fallback_unavailable():
     bad = "1: Good morning to you all\n2: Konnichiwa minna\n3: Thank you very much indeed"
     mgr, _ = manager([bad, "2: Konnichiwa minna"])
