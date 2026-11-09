@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Callable
@@ -178,7 +179,13 @@ class FilenameTranslateRunner(BaseTranslationRunner):
                 # hacer. Sin esto, _unique_path encuentra al propio archivo y lo pasa a "x (2)".
                 continue
             try:
-                new_path = self._unique_path(old_path.parent / new_name)
+                target = old_path.parent / new_name
+                # Cambio solo de mayúsculas: en Windows el destino "existe" porque es el mismo
+                # archivo. No es una colisión: se renombra directo en vez de pasar a "x (2)".
+                if target.exists() and os.path.samefile(target, old_path):
+                    new_path = target
+                else:
+                    new_path = self._unique_path(target)
                 old_path.rename(new_path)
                 renamed.append({"old": str(old_path), "new": str(new_path)})
             except Exception as exc:

@@ -69,6 +69,25 @@ def test_apply_renames_leaves_alone_a_file_whose_name_does_not_change(tmp_path):
     assert result == {"renamed": [{"old": str(other), "new": str(tmp_path / "nuevo.txt")}], "errors": []}
 
 
+def test_apply_renames_allows_a_change_of_case_only(tmp_path):
+    # En Windows "foo.txt" y "Foo.txt" son el mismo archivo: antes _unique_path lo veía como
+    # colisión y dejaba "foo (2).txt".
+    src = tmp_path / "Foo.txt"
+    src.write_text("x")
+    result = FilenameTranslateRunner().apply_renames([(str(src), "foo.txt")])
+    assert [p.name for p in tmp_path.iterdir()] == ["foo.txt"]
+    assert result == {"renamed": [{"old": str(src), "new": str(tmp_path / "foo.txt")}], "errors": []}
+
+
+def test_apply_renames_still_avoids_a_different_file_with_that_name(tmp_path):
+    (tmp_path / "taken.txt").write_text("otro")
+    src = tmp_path / "src.txt"
+    src.write_text("x")
+    FilenameTranslateRunner().apply_renames([(str(src), "TAKEN.txt")])
+    assert (tmp_path / "taken.txt").read_text() == "otro"
+    assert (tmp_path / "TAKEN (2).txt").read_text() == "x"
+
+
 def test_scan_flags_non_english_names_and_ignores_extension(tmp_path):
     (tmp_path / "こんにちは世界.mp3").write_text("")
     (tmp_path / "hello world.mp3").write_text("")
