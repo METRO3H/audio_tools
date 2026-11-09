@@ -875,7 +875,11 @@ class AudioToolsAPI:
         Nunca lanza: un archivo que falla se reporta en "errors" y se sigue con el resto.
         Devuelve {"applied": [...], "errors": [...]}.
         """
-        return ChaptersAction().apply(config.FFMPEG_BIN, items)
+        # get_chapters: los capítulos desmarcados no llegan en items; apply los relee del
+        # archivo para no borrarlos al reescribirlo.
+        return ChaptersAction().apply(
+            config.FFMPEG_BIN, items, get_chapters=lambda p: get_chapters(config.FFPROBE_BIN, p),
+        )
 
     # — Translate: nombres de archivo ——————————————————————————
 

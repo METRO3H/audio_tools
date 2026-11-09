@@ -47,6 +47,7 @@ def embed_chapters(
 ) -> str | None:
     """
     Incrusta `chapters` en `media_file` (sin recodificar: -c copy, tarda menos de un segundo).
+    Reemplaza TODOS los capítulos que tuviera por `chapters`, y conserva sus tags globales.
 
     Devuelve None si salió bien, o un mensaje con el motivo si ffmpeg falló.
     En ese caso `media_file` queda intacto. Si no se puede ejecutar ffmpeg, la
@@ -62,7 +63,11 @@ def embed_chapters(
                 str(ffmpeg_bin), "-y",
                 "-i", str(media_file),
                 "-i", str(metadata),
-                "-map_metadata", "1",
+                # Tags globales (artist, title…) del propio archivo y capítulos del ffmetadata.
+                # Con solo `-map_metadata 1`, ffmpeg copia los capítulos que el archivo ya tenía
+                # (los nuevos no se escriben) y descarta sus tags.
+                "-map_metadata", "0",
+                "-map_chapters", "1",
                 "-c", "copy",
                 str(temp),
             ],

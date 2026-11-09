@@ -271,6 +271,8 @@ class FakeRun:
     def __call__(self, args, **kwargs):
         self.calls.append(args)
         from pathlib import Path
+        # apply borra su directorio temporal al terminar: se guarda el ffmetadata ahora.
+        self.metadata = Path(args[args.index("-i", 3) + 1]).read_text(encoding="utf-8")
         Path(args[-1]).write_bytes(self.content)
         return type("Result", (), {"returncode": self.returncode, "stderr": self.stderr})()
 
@@ -304,3 +306,78 @@ def test_apply_reports_per_file_errors_and_keeps_going(tmp_path, monkeypatch):
     assert result["applied"] == []
     assert len(result["errors"]) == 2
     assert a.read_bytes() == b"ORIGINAL"  # sin tocar: ffmpeg "falló"
+
+
+def _written_chapters(fake):
+    """(START, END, título) del ffmetadata que se le pasó a ffmpeg en la última llamada."""
+    import re
+    return re.findall(r"START=(\d+)\nEND=(\d+)\ntitle=(.*)", fake.metadata)
+
+
+ORIGINAL_CHAPTERS = [
+    {"index": 1, "title": "Orig1", "start": 0.0, "end": 2.0},
+    {"index": 2, "title": "Orig2", "start": 2.0, "end": 4.0},
+    {"index": 3, "title": "Orig3", "start": 4.0, "end": 6.5},
+]
+
+
+def test_apply_keeps_the_unchecked_chapters_with_their_original_title(tmp_path, monkeypatch):
+    # El frontend solo manda los marcados: el resto del archivo no debe perderse al reescribirlo.
+    import core.chapters_metadata as chapters_metadata
+    fake = FakeRun()
+    monkeypatch.setattr(chapters_metadata.subprocess, "run", fake)
+    f = tmp_path / "a.mp3"
+    f.write_bytes(b"ORIGINAL")
+    asked = []
+
+    def get_chapters(path):
+        asked.append(path)
+        return ORIGINAL_CHAPTERS
+
+    result = ChaptersAction().apply("ffmpeg", [
+        {"path": str(f), "chapters": [
+            {"title": "Trad3", "start": 4.0, "end": 6.5},
+            {"title": "Trad1", "start": 0.0, "end": 2.0},
+        ]},
+    ], get_chapters=get_chapters)
+
+    assert result == {"applied": [str(f)], "errors": []}
+    assert asked == [f]
+    assert _written_chapters(fake) == [("0", "2000", "Trad1"), ("2000", "4000", "Orig2"), ("4000", "6500", "Trad3")]
+
+
+def test_apply_matches_chapters_by_time_with_float_tolerance(tmp_path, monkeypatch):
+    import core.chapters_metadata as chapters_metadata
+    fake = FakeRun()
+    monkeypatch.setattr(chapters_metadata.subprocess, "run", fake)
+    f = tmp_path / "a.mp3"
+    f.write_bytes(b"ORIGINAL")
+    ChaptersAction().apply("ffmpeg", [
+        {"path": str(f), "chapters": [{"title": "Trad2", "start": 2.0000001, "end": 3.9999999}]},
+    ], get_chapters=lambda p: ORIGINAL_CHAPTERS)
+    assert [t for _, _, t in _written_chapters(fake)] == ["Orig1", "Trad2", "Orig3"]
+
+
+def test_apply_keeps_a_sent_chapter_that_matches_no_existing_one(tmp_path, monkeypatch):
+    # No debería pasar (los tiempos vienen de la misma lectura), pero si pasa no se descarta en silencio.
+    import core.chapters_metadata as chapters_metadata
+    fake = FakeRun()
+    monkeypatch.setattr(chapters_metadata.subprocess, "run", fake)
+    f = tmp_path / "a.mp3"
+    f.write_bytes(b"ORIGINAL")
+    ChaptersAction().apply("ffmpeg", [
+        {"path": str(f), "chapters": [{"title": "Nuevo", "start": 1.0, "end": 1.5}]},
+    ], get_chapters=lambda p: ORIGINAL_CHAPTERS)
+    assert [t for _, _, t in _written_chapters(fake)] == ["Orig1", "Nuevo", "Orig2", "Orig3"]
+
+
+def test_apply_without_existing_chapters_writes_what_was_sent(tmp_path, monkeypatch):
+    import core.chapters_metadata as chapters_metadata
+    fake = FakeRun()
+    monkeypatch.setattr(chapters_metadata.subprocess, "run", fake)
+    f = tmp_path / "a.mp3"
+    f.write_bytes(b"ORIGINAL")
+    ChaptersAction().apply("ffmpeg", [
+        {"path": str(f), "chapters": [{"title": "Solo", "start": 0.0, "end": 1.0}]},
+    ], get_chapters=lambda p: [])
+    assert _written_chapters(fake) == [("0", "1000", "Solo")]

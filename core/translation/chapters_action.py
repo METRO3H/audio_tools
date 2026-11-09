@@ -60,13 +60,22 @@ class ChaptersAction:
             items.append(ChaptersFileItem(path, chapters))
         return ChaptersPlan(items)
 
-    def apply(self, ffmpeg_bin, items: list[dict]) -> dict:
+    def apply(
+        self,
+        ffmpeg_bin,
+        items: list[dict],
+        get_chapters: Callable[[Path], list[dict]] | None = None,
+    ) -> dict:
         """
         Escribe los capítulos confirmados (y editados, si corresponde) de la vista previa —
         ver audiotools:translation:preview_ready. items: [{"path": str, "chapters": [{"start",
         "end", "title"}, ...]}], ya filtrados del lado del frontend a solo los capítulos que el
-        usuario dejó marcados (los no marcados no entran acá, así que conservan su título
-        original tal cual estaban).
+        usuario dejó marcados.
+
+        embed_chapters reemplaza TODOS los capítulos del archivo, así que los no marcados hay que
+        volver a escribirlos: `get_chapters` (ffprobe, inyectado igual que en plan()) lee los que
+        el archivo tiene ahora y solo se pisa el título de los enviados (ver _merge_titles). Sin
+        `get_chapters` se escribe exactamente lo enviado.
 
         Cada archivo se escribe IN-PLACE (mismo path, sin copia ni carpeta nueva):
         embed_chapters ya usa un temporal + reemplazo, así que si ffmpeg falla a mitad de camino
@@ -83,7 +92,10 @@ class ChaptersAction:
             for item in items:
                 path = Path(item["path"])
                 try:
-                    reason = embed_chapters(ffmpeg_bin, path, item["chapters"], workdir)
+                    chapters = item["chapters"]
+                    if get_chapters is not None:
+                        chapters = _merge_titles(get_chapters(path), chapters)
+                    reason = embed_chapters(ffmpeg_bin, path, chapters, workdir)
                     if reason is None:
                         applied.append(str(path))
                     else:
@@ -93,3 +105,32 @@ class ChaptersAction:
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         return {"applied": applied, "errors": errors}
+
+
+# Los tiempos enviados vienen de la misma lectura de ffprobe (ida y vuelta por JSON), así que
+# deberían ser idénticos; la tolerancia de medio milisegundo cubre el redondeo de coma flotante.
+_TIME_TOLERANCE = 0.0005
+
+
+def _merge_titles(existing: list[dict], sent: list[dict]) -> list[dict]:
+    """
+    Capítulos a escribir: los que el archivo ya tiene, con el título de los enviados que
+    coinciden en inicio y fin. Un enviado sin pareja (no debería pasar) se agrega en su lugar
+    por tiempo en vez de descartarse. Sin capítulos existentes, se escribe lo enviado.
+    """
+    if not existing:
+        return list(sent)
+
+    def same_span(a: dict, b: dict) -> bool:
+        return abs(a["start"] - b["start"]) <= _TIME_TOLERANCE and abs(a["end"] - b["end"]) <= _TIME_TOLERANCE
+
+    pending = list(sent)
+    merged = []
+    for ch in existing:
+        match = next((s for s in pending if same_span(s, ch)), None)
+        if match is not None:
+            pending.remove(match)
+        title = match["title"] if match is not None else ch["title"]
+        merged.append({"title": title, "start": ch["start"], "end": ch["end"]})
+    merged += [{"title": s["title"], "start": s["start"], "end": s["end"]} for s in pending]
+    return sorted(merged, key=lambda c: c["start"])
