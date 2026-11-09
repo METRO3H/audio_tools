@@ -9,6 +9,7 @@ extensión ni de formato), solo cambia de carpeta.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,7 +67,8 @@ class TranslateAction:
         crea carpetas ni escribe nada.
 
         Es un error que dos entradas den la misma salida (mismo nombre de archivo elegido desde
-        carpetas distintas) o que la ruta supere el límite seguro de Windows.
+        carpetas distintas), que una entrada ya esté en la carpeta de salida (la traducción la
+        sobrescribiría) o que la ruta supere el límite seguro de Windows.
         """
         if not file_paths:
             raise ValueError("No hay nada que procesar.")
@@ -77,6 +79,12 @@ class TranslateAction:
         seen: dict[str, Path] = {}  # nombre de salida (sin distinguir mayúsculas) -> entrada que lo produce
         for i, path in enumerate(file_paths):
             output = self.get_output_path(path, base_folder, subfolder)
+
+            if _same_file(output, path):
+                raise ValueError(
+                    f"«{path.name}» ya está en la carpeta de salida (transcriptions/{subfolder}): "
+                    "la traducción lo sobrescribiría. Elige otra subcarpeta de salida."
+                )
 
             earlier = seen.get(output.name.casefold())
             if earlier is not None:
@@ -95,3 +103,8 @@ class TranslateAction:
             items.append(TranslateItem(i, path, output, output.exists()))
 
         return TranslatePlan(output_dir, items)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """Misma ruta sin distinguir mayúsculas (como Windows). No toca el disco."""
+    return os.path.normcase(os.path.abspath(a)).casefold() == os.path.normcase(os.path.abspath(b)).casefold()

@@ -75,6 +75,21 @@ def test_two_srt_that_give_the_same_translation_are_an_error_naming_both(tmp_pat
         )
 
 
+@pytest.mark.parametrize("subfolder, name", [("english", "a.srt"), ("English", "A.SRT")])
+def test_an_srt_already_in_the_output_folder_is_an_error_instead_of_overwriting_it(tmp_path, subfolder, name):
+    # Elegir a mano un .srt de transcriptions/english/ con salida "english": la traducción
+    # caería sobre el propio original. También sin distinguir mayúsculas, como Windows.
+    source = tmp_path / "transcriptions" / "english" / name
+    with pytest.raises(ValueError, match=f"«{name}» ya está en la carpeta de salida"):
+        TranslateAction().plan([source], tmp_path, subfolder)
+
+
+def test_an_srt_from_another_subfolder_is_fine(tmp_path):
+    source = tmp_path / "transcriptions" / "japanese" / "a.srt"
+    plan = TranslateAction().plan([source], tmp_path, "english")
+    assert plan.files[0].output == tmp_path / "transcriptions" / "english" / "a.srt"
+
+
 def test_the_collision_check_ignores_case_like_windows_does(tmp_path):
     with pytest.raises(ValueError, match="darían la misma traducción"):
         TranslateAction().plan([tmp_path / "Ep.srt", tmp_path / "ep.SRT"], tmp_path, "english")
