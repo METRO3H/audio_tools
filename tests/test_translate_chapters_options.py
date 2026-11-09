@@ -74,3 +74,9 @@ def test_there_is_no_output_subfolder_field():
     # A diferencia de TranslateOptions (SRT): Chapters no crea ningún archivo ni carpeta nueva.
     with pytest.raises(ValueError, match="Opciones desconocidas: output_subfolder"):
         options(output_subfolder="english")
+
+
+def test_model_is_stripped_and_a_blank_one_is_rejected():
+    assert options(model="  m.gguf \n").model == "m.gguf"
+    with pytest.raises(ValueError, match="Selecciona un modelo"):
+        options(model="   ")

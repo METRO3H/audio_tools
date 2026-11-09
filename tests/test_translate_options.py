@@ -135,3 +135,15 @@ def test_job_id_is_optional_and_passed_through(tmp_path):
 def test_invalid_job_id_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="«job_id» no es válida"):
         options(tmp_path, job_id=123)
+
+
+@pytest.mark.parametrize("base_folder", ["", "   ", 5, None])
+def test_base_folder_must_be_non_empty_text(tmp_path, base_folder):
+    with pytest.raises(ValueError, match="«base_folder» debe ser un texto no vacío"):
+        options(tmp_path, base_folder=base_folder)
+
+
+@pytest.mark.parametrize("model", ["   ", 3])
+def test_a_blank_or_non_text_model_is_rejected(tmp_path, model):
+    with pytest.raises(ValueError, match="Selecciona un modelo"):
+        options(tmp_path, model=model)

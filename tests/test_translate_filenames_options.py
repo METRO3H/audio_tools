@@ -70,3 +70,9 @@ def test_target_remote_is_a_remote_target():
 def test_job_id_is_optional_and_passed_through():
     assert options().job_id is None
     assert options(job_id="abc-123").job_id == "abc-123"
+
+
+def test_model_is_stripped_and_a_blank_one_is_rejected():
+    assert options(model="  m.gguf \n").model == "m.gguf"
+    with pytest.raises(ValueError, match="Selecciona un modelo"):
+        options(model="   ")
