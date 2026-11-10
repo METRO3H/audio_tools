@@ -50,6 +50,28 @@ def test_source_named_like_the_base_folder_wins_without_reading_durations(tmp_pa
     assert calls == []
 
 
+def test_an_unreadable_audio_does_not_break_the_detection(tmp_path):
+    # Antes un solo archivo ilegible en audios/ hacía fallar max() y la autodetección entera
+    # (ValueError hasta el frontend). Cuenta como duración 0, igual que en get_file_info.
+    base = _audios(tmp_path, "roto.mp3", "bueno.mp3")
+
+    def get_duration(path):
+        if path.name == "roto.mp3":
+            raise ValueError("could not convert string to float: ''")
+        return 12.0
+
+    assert find_diverge_source(base, formats.extensions("audio"), get_duration) == base / "audios" / "bueno.mp3"
+
+
+def test_if_no_audio_can_be_read_one_is_still_proposed(tmp_path):
+    base = _audios(tmp_path, "a.mp3")
+
+    def broken(path):
+        raise OSError("ffprobe no está")
+
+    assert find_diverge_source(base, formats.extensions("audio"), broken) == base / "audios" / "a.mp3"
+
+
 def test_source_otherwise_is_the_longest_audio(tmp_path):
     base = _audios(tmp_path, "a.mp3", "b.WAV", "c.flac")
     get_duration, _ = _durations({"a.mp3": 10.0, "b.WAV": 30.0, "c.flac": 20.0})

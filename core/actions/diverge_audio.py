@@ -112,7 +112,7 @@ def find_diverge_source(
     """
     El archivo a diverger por defecto, en <base>/audios/ (antes vivía en api.py):
       1. el que se llama como la carpeta base (sin leer duraciones)
-      2. si no, el de mayor duración (get_duration inyectado: ffprobe)
+      2. si no, el de mayor duración (get_duration inyectado: ffprobe); uno ilegible cuenta como 0
       3. sin archivos de audio, None
     """
     audios_dir = base_folder / "audios"
@@ -124,7 +124,17 @@ def find_diverge_source(
         return None
 
     match = next((f for f in files if f.stem == base_folder.name), None)
-    return match if match else max(files, key=get_duration)
+    if match:
+        return match
+
+    def duration_or_zero(path: Path) -> float:
+        # Un archivo ilegible no tumba la autodetección: cuenta como 0 (igual que get_file_info).
+        try:
+            return get_duration(path)
+        except Exception:  # noqa: BLE001 - ffprobe puede fallar de muchas formas
+            return 0.0
+
+    return max(files, key=duration_or_zero)
 
 
 class DivergeAudioAction:
