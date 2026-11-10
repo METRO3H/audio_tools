@@ -270,6 +270,46 @@ def _whole_number(raw: dict, key: str, default: int) -> int:
     return int(value)
 
 
+# ── Validación común de las opciones de traducción (SRT, Chapters, Filenames) ──
+
+
+def _check_option_keys(cls, raw) -> None:
+    """Que sea un objeto, sin claves desconocidas y con las obligatorias (cls._REQUIRED)."""
+    if not isinstance(raw, dict):
+        raise ValueError("Las opciones deben ser un objeto.")
+    known = {f.name for f in fields(cls)}
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        raise ValueError("Opciones desconocidas: " + ", ".join(unknown))
+    missing = [k for k in cls._REQUIRED if k not in raw]
+    if missing:
+        raise ValueError("Faltan opciones: " + ", ".join(missing))
+
+
+def _parse_llm_settings(raw: dict) -> tuple[str, int, int, float]:
+    """(model sin espacios, n_gpu_layers, n_ctx, temperature), con los defaults 20/4096/0.3."""
+    model = raw.get("model", "")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("Selecciona un modelo.")
+    n_gpu_layers = _whole_number(raw, "n_gpu_layers", 20)
+    n_ctx = _whole_number(raw, "n_ctx", 4096)
+    temperature = raw.get("temperature", 0.3)
+    if not _is_number(temperature):
+        raise ValueError("La opción «temperature» debe ser un número.")
+    return model.strip(), n_gpu_layers, n_ctx, float(temperature)
+
+
+def _check_text_options(raw: dict, keys: tuple[str, ...]) -> None:
+    for key in keys:
+        if not isinstance(raw.get(key, ""), str):
+            raise ValueError(f"La opción «{key}» debe ser un texto.")
+
+
+def _check_job_id(raw: dict) -> None:
+    if raw.get("job_id") is not None and job_id_from(raw) is None:
+        raise ValueError("La opción «job_id» no es válida.")
+
+
 @dataclass
 class AudioToVideoOptions:
     """
@@ -674,16 +714,7 @@ class TranslateOptions:
 
     @classmethod
     def from_dict(cls, raw) -> "TranslateOptions":
-        if not isinstance(raw, dict):
-            raise ValueError("Las opciones deben ser un objeto.")
-
-        known = {f.name for f in fields(cls)}
-        unknown = sorted(set(raw) - known)
-        if unknown:
-            raise ValueError("Opciones desconocidas: " + ", ".join(unknown))
-        missing = [k for k in cls._REQUIRED if k not in raw]
-        if missing:
-            raise ValueError("Faltan opciones: " + ", ".join(missing))
+        _check_option_keys(cls, raw)
 
         paths = raw["file_paths"]
         if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
@@ -692,25 +723,9 @@ class TranslateOptions:
             raise ValueError("Selecciona al menos un .srt.")
 
         target = parse_target(raw.get("target"))
-
-        model = raw.get("model", "")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("Selecciona un modelo.")
-
-        n_gpu_layers = _whole_number(raw, "n_gpu_layers", 20)
-        n_ctx = _whole_number(raw, "n_ctx", 4096)
-
-        temperature = raw.get("temperature", 0.3)
-        if not _is_number(temperature):
-            raise ValueError("La opción «temperature» debe ser un número.")
-
-        for key in ("raw_title", "raw_publisher_info", "base_prompt", "glossary", "source_language"):
-            value = raw.get(key, "")
-            if not isinstance(value, str):
-                raise ValueError(f"La opción «{key}» debe ser un texto.")
-
-        if raw.get("job_id") is not None and job_id_from(raw) is None:
-            raise ValueError("La opción «job_id» no es válida.")
+        model, n_gpu_layers, n_ctx, temperature = _parse_llm_settings(raw)
+        _check_text_options(raw, ("raw_title", "raw_publisher_info", "base_prompt", "glossary", "source_language"))
+        _check_job_id(raw)
 
         return cls(
             file_paths=list(paths),
@@ -720,10 +735,10 @@ class TranslateOptions:
             raw_publisher_info=raw.get("raw_publisher_info", ""),
             base_prompt=raw.get("base_prompt", ""),
             glossary=raw.get("glossary", ""),
-            model=model.strip(),
+            model=model,
             n_gpu_layers=n_gpu_layers,
             n_ctx=n_ctx,
-            temperature=float(temperature),
+            temperature=temperature,
             source_language=raw.get("source_language", ""),
             target=target,
             job_id=job_id_from(raw),
@@ -768,16 +783,7 @@ class ChaptersOptions:
 
     @classmethod
     def from_dict(cls, raw) -> "ChaptersOptions":
-        if not isinstance(raw, dict):
-            raise ValueError("Las opciones deben ser un objeto.")
-
-        known = {f.name for f in fields(cls)}
-        unknown = sorted(set(raw) - known)
-        if unknown:
-            raise ValueError("Opciones desconocidas: " + ", ".join(unknown))
-        missing = [k for k in cls._REQUIRED if k not in raw]
-        if missing:
-            raise ValueError("Faltan opciones: " + ", ".join(missing))
+        _check_option_keys(cls, raw)
 
         paths = raw["file_paths"]
         if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
@@ -786,35 +792,19 @@ class ChaptersOptions:
             raise ValueError("Selecciona al menos un archivo.")
 
         target = parse_target(raw.get("target"))
-
-        model = raw.get("model", "")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("Selecciona un modelo.")
-
-        n_gpu_layers = _whole_number(raw, "n_gpu_layers", 20)
-        n_ctx = _whole_number(raw, "n_ctx", 4096)
-
-        temperature = raw.get("temperature", 0.3)
-        if not _is_number(temperature):
-            raise ValueError("La opción «temperature» debe ser un número.")
-
-        for key in ("raw_publisher_info", "base_prompt", "glossary"):
-            value = raw.get(key, "")
-            if not isinstance(value, str):
-                raise ValueError(f"La opción «{key}» debe ser un texto.")
-
-        if raw.get("job_id") is not None and job_id_from(raw) is None:
-            raise ValueError("La opción «job_id» no es válida.")
+        model, n_gpu_layers, n_ctx, temperature = _parse_llm_settings(raw)
+        _check_text_options(raw, ("raw_publisher_info", "base_prompt", "glossary"))
+        _check_job_id(raw)
 
         return cls(
             file_paths=list(paths),
             raw_publisher_info=raw.get("raw_publisher_info", ""),
             base_prompt=raw.get("base_prompt", ""),
             glossary=raw.get("glossary", ""),
-            model=model.strip(),
+            model=model,
             n_gpu_layers=n_gpu_layers,
             n_ctx=n_ctx,
-            temperature=float(temperature),
+            temperature=temperature,
             target=target,
             job_id=job_id_from(raw),
         )
@@ -849,16 +839,7 @@ class FilenamesOptions:
 
     @classmethod
     def from_dict(cls, raw) -> "FilenamesOptions":
-        if not isinstance(raw, dict):
-            raise ValueError("Las opciones deben ser un objeto.")
-
-        known = {f.name for f in fields(cls)}
-        unknown = sorted(set(raw) - known)
-        if unknown:
-            raise ValueError("Opciones desconocidas: " + ", ".join(unknown))
-        missing = [k for k in cls._REQUIRED if k not in raw]
-        if missing:
-            raise ValueError("Faltan opciones: " + ", ".join(missing))
+        _check_option_keys(cls, raw)
 
         files = raw["files"]
         if not isinstance(files, list) or not all(isinstance(f, dict) and isinstance(f.get("path"), str) for f in files):
@@ -867,35 +848,19 @@ class FilenamesOptions:
             raise ValueError("No hay archivos para traducir — escaneá una carpeta primero.")
 
         target = parse_target(raw.get("target"))
-
-        model = raw.get("model", "")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("Selecciona un modelo.")
-
-        n_gpu_layers = _whole_number(raw, "n_gpu_layers", 20)
-        n_ctx = _whole_number(raw, "n_ctx", 4096)
-
-        temperature = raw.get("temperature", 0.3)
-        if not _is_number(temperature):
-            raise ValueError("La opción «temperature» debe ser un número.")
-
-        for key in ("raw_publisher_info", "base_prompt", "glossary"):
-            value = raw.get(key, "")
-            if not isinstance(value, str):
-                raise ValueError(f"La opción «{key}» debe ser un texto.")
-
-        if raw.get("job_id") is not None and job_id_from(raw) is None:
-            raise ValueError("La opción «job_id» no es válida.")
+        model, n_gpu_layers, n_ctx, temperature = _parse_llm_settings(raw)
+        _check_text_options(raw, ("raw_publisher_info", "base_prompt", "glossary"))
+        _check_job_id(raw)
 
         return cls(
             files=list(files),
             raw_publisher_info=raw.get("raw_publisher_info", ""),
             base_prompt=raw.get("base_prompt", ""),
             glossary=raw.get("glossary", ""),
-            model=model.strip(),
+            model=model,
             n_gpu_layers=n_gpu_layers,
             n_ctx=n_ctx,
-            temperature=float(temperature),
+            temperature=temperature,
             target=target,
             job_id=job_id_from(raw),
         )
