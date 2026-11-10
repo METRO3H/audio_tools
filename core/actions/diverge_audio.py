@@ -104,6 +104,29 @@ def resolve_diverge(
     return DivergeInputs(config, duration, None)
 
 
+def find_diverge_source(
+    base_folder: Path,
+    audio_exts: set[str],
+    get_duration: Callable[[Path], float],
+) -> Path | None:
+    """
+    El archivo a diverger por defecto, en <base>/audios/ (antes vivía en api.py):
+      1. el que se llama como la carpeta base (sin leer duraciones)
+      2. si no, el de mayor duración (get_duration inyectado: ffprobe)
+      3. sin archivos de audio, None
+    """
+    audios_dir = base_folder / "audios"
+    if not audios_dir.is_dir():
+        return None
+
+    files = [f for f in audios_dir.iterdir() if f.is_file() and f.suffix.lower() in audio_exts]
+    if not files:
+        return None
+
+    match = next((f for f in files if f.stem == base_folder.name), None)
+    return match if match else max(files, key=get_duration)
+
+
 class DivergeAudioAction:
 
     def plan(

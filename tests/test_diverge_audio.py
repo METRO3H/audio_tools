@@ -8,8 +8,52 @@ from pathlib import Path
 import pytest
 
 from core import formats
-from core.actions.diverge_audio import DivergeAudioAction
+from core.actions.diverge_audio import DivergeAudioAction, find_diverge_source
 from core.models import DivergeAudioConfig
+
+
+# ── find_diverge_source (autodetección del archivo; antes en api.py) ─────
+
+
+def _audios(tmp_path, *names, base="Proj"):
+    folder = tmp_path / base
+    (folder / "audios").mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (folder / "audios" / n).write_bytes(b"x")
+    return folder
+
+
+def _durations(table):
+    calls = []
+
+    def get_duration(path):
+        calls.append(path.name)
+        return table[path.name]
+
+    return get_duration, calls
+
+
+def test_source_without_audios_folder_is_none(tmp_path):
+    (tmp_path / "Proj").mkdir()
+    assert find_diverge_source(tmp_path / "Proj", formats.extensions("audio"), lambda p: 1.0) is None
+
+
+def test_source_ignores_non_audio_files_and_is_none_without_audio(tmp_path):
+    base = _audios(tmp_path, "cover.jpg", "notes.txt")
+    assert find_diverge_source(base, formats.extensions("audio"), lambda p: 1.0) is None
+
+
+def test_source_named_like_the_base_folder_wins_without_reading_durations(tmp_path):
+    base = _audios(tmp_path, "largo.mp3", "Proj.mp3")
+    get_duration, calls = _durations({"largo.mp3": 999.0, "Proj.mp3": 1.0})
+    assert find_diverge_source(base, formats.extensions("audio"), get_duration) == base / "audios" / "Proj.mp3"
+    assert calls == []
+
+
+def test_source_otherwise_is_the_longest_audio(tmp_path):
+    base = _audios(tmp_path, "a.mp3", "b.WAV", "c.flac")
+    get_duration, _ = _durations({"a.mp3": 10.0, "b.WAV": 30.0, "c.flac": 20.0})
+    assert find_diverge_source(base, formats.extensions("audio"), get_duration) == base / "audios" / "b.WAV"
 
 
 @pytest.fixture

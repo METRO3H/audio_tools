@@ -56,7 +56,7 @@ import webview
 
 import config
 from core.actions.merge_audio import MergeAudioAction, resolve_merge
-from core.actions.diverge_audio import DivergeAudioAction, resolve_diverge
+from core.actions.diverge_audio import DivergeAudioAction, find_diverge_source, resolve_diverge
 from core.actions.audio_to_video import AudioToVideoAction, resolve_audio_to_video
 from core.transcription import options as whisper_options
 from core.transcription.job import resolve_transcribe, run_transcription
@@ -622,26 +622,14 @@ class AudioToolsAPI:
           2. Si no, retorna el de mayor duración
           3. Si no hay archivos, retorna None
 
-        Retorna { name, size_mb, duration_seconds, path } o None.
+        Retorna { name, size_mb, duration_seconds, path } o None. La elección vive en
+        core.actions.diverge_audio.find_diverge_source (probada sin ffprobe).
         """
-        base = Path(base_folder)
-        audios_dir = base / 'audios'
-
-        if not audios_dir.is_dir():
-            return None
-
-        files = [f for f in audios_dir.iterdir()
-                 if f.is_file() and f.suffix.lower() in _AUDIO_EXTS]
-        if not files:
-            return None
-
-        # Prioridad 1: nombre igual al de la carpeta base
-        folder_name = base.name
-        match = next((f for f in files if f.stem == folder_name), None)
-        target = match if match else max(
-            files,
-            key=lambda f: get_duration(config.FFPROBE_BIN, f)
+        target = find_diverge_source(
+            Path(base_folder), _AUDIO_EXTS, lambda f: get_duration(config.FFPROBE_BIN, f),
         )
+        if target is None:
+            return None
 
         return self.get_file_info(str(target))
 
