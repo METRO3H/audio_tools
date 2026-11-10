@@ -6,39 +6,21 @@ model_manager.py.
 import pytest
 
 import config
+from _fakes import FakeBackendBase
 from core.translation import fallback_translator
 from core.translation.model_manager import ModelManager
 
 
-class FakeBackend:
+class FakeBackend(FakeBackendBase):
     """Implementa TranslationBackend. `responses` se consume en orden, una por llamada."""
 
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []  # [{"messages":..., "temperature":...}]
 
-    def list_models(self):
-        return ["fake.gguf"]
-
-    def load(self, model, n_gpu_layers, n_ctx):
-        pass
-
-    def unload(self):
-        pass
-
-    def is_loaded(self):
-        return True
-
-    def get_vram_snapshot(self):
-        return None
-
     def create_chat_completion(self, messages, temperature, max_tokens=-1, stream=True):
         self.calls.append({"messages": messages, "temperature": temperature})
-        text = self.responses.pop(0)
-        mid = len(text) // 2
-        return iter(
-            [{"choices": [{"delta": {"content": text[:mid]}}]}, {"choices": [{"delta": {"content": text[mid:]}}]}]
-        )
+        return self.stream(self.responses.pop(0))
 
 
 LINES = [{"id": 1, "text": "あ"}, {"id": 2, "text": "い"}, {"id": 3, "text": "う"}]

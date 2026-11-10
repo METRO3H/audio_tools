@@ -14,10 +14,11 @@ build_system_prompt internamente.
 """
 import threading
 
+from _fakes import FakeBackendBase
 from core.translation.runner import TranslateRunner
 
 
-class FakeBackend:
+class FakeBackend(FakeBackendBase):
     """
     Implementa TranslationBackend. `responses`, si se da, se consume en orden, una por
     llamada a create_chat_completion (work_info, luego título, en ese orden — ver
@@ -29,29 +30,10 @@ class FakeBackend:
     def __init__(self, responses=None):
         self.responses = list(responses) if responses else None
 
-    def list_models(self):
-        return ["fake.gguf"]
-
-    def load(self, model, n_gpu_layers, n_ctx):
-        pass
-
-    def unload(self):
-        pass
-
-    def is_loaded(self):
-        return True
-
-    def get_vram_snapshot(self):
-        return None
-
     def create_chat_completion(self, messages, temperature, max_tokens=-1, stream=True):
         if not self.responses:
             raise AssertionError("no debería llamarse: no hay título, work_info ni archivos")
-        text = self.responses.pop(0)
-        mid = len(text) // 2
-        return iter(
-            [{"choices": [{"delta": {"content": text[:mid]}}]}, {"choices": [{"delta": {"content": text[mid:]}}]}]
-        )
+        return self.stream(self.responses.pop(0))
 
 
 def test_on_system_prompt_recibe_las_secciones_separadas_del_texto_final():

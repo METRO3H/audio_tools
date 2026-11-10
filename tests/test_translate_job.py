@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from core.jobs import JobEvents
+from _fakes import EventCapture, FakeBackendBase
 from core.models import TranslateOptions
 from core.translation.job import resolve_translate, run_translate_job
 from core.translation.runner import TranslateRunner
@@ -127,7 +127,7 @@ def test_plan_to_dict_shape(tmp_path):
 # ── run_translate_job, con el TranslateRunner real y un backend simulado ─
 
 
-class FakeBackend:
+class FakeBackend(FakeBackendBase):
     """
     Implementa TranslationBackend. `respond(n)` arma la respuesta de la n-ésima llamada (0-based)
     — por defecto, siempre "1: Hello N" (válido para translate_block: una línea con id 1, que es
@@ -139,43 +139,14 @@ class FakeBackend:
         self._respond = respond or (lambda n: f"1: Hello {n}")
         self.calls = 0
 
-    def list_models(self):
-        return ["fake.gguf"]
-
-    def load(self, model, n_gpu_layers, n_ctx):
-        pass
-
-    def unload(self):
-        pass
-
-    def is_loaded(self):
-        return True
-
-    def get_vram_snapshot(self):
-        return None
-
     def create_chat_completion(self, messages, temperature, max_tokens=-1, stream=True):
         text = self._respond(self.calls)
         self.calls += 1
-        mid = len(text) // 2
-        return iter([{"choices": [{"delta": {"content": text[:mid]}}]},
-                     {"choices": [{"delta": {"content": text[mid:]}}]}])
+        return self.stream(text)
 
 
-class Capture:
-    def __init__(self, job_id="job-1"):
-        self.events = []
-        self.finished = 0
-        self.job_events = JobEvents(lambda n, d: self.events.append((n, d)), "translate", job_id)
-
-    def emit(self, name, detail):
-        self.events.append((name, detail))
-
-    def names(self):
-        return [n for n, _ in self.events]
-
-    def of(self, name):
-        return [d for n, d in self.events if n == name]
+class Capture(EventCapture):
+    TOOL = "translate"
 
 
 def wait_for_stats(cap):

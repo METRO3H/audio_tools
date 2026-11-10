@@ -3,11 +3,9 @@ Translate Filenames: ejecución del job. Igual que Chapters, NO escribe nada en 
 en audiotools:translation:preview_ready. apply_filename_renames (el que sí escribe) ya tenía sus
 propios tests de antes (no los toqué: su firma no cambió).
 """
-import threading
-
 import pytest
 
-from core.jobs import JobEvents
+from _fakes import EventCapture, FakeBackendBase, wait_for_done
 from core.models import FilenamesOptions
 from core.translation.filenames_runner import FilenameTranslateRunner
 from core.translation.job import run_translate_filenames_job
@@ -21,56 +19,19 @@ FILES = [
 ]
 
 
-class FakeBackend:
+class FakeBackend(FakeBackendBase):
     def __init__(self, respond=None):
         self._respond = respond or (lambda n: "0: Translated")
         self.calls = 0
 
-    def list_models(self):
-        return ["fake.gguf"]
-
-    def load(self, model, n_gpu_layers, n_ctx):
-        pass
-
-    def unload(self):
-        pass
-
-    def is_loaded(self):
-        return True
-
-    def get_vram_snapshot(self):
-        return None
-
     def create_chat_completion(self, messages, temperature, max_tokens=-1, stream=True):
         text = self._respond(self.calls)
         self.calls += 1
-        mid = len(text) // 2
-        return iter([{"choices": [{"delta": {"content": text[:mid]}}]},
-                     {"choices": [{"delta": {"content": text[mid:]}}]}])
+        return self.stream(text)
 
 
-class Capture:
-    def __init__(self, job_id="job-1"):
-        self.events = []
-        self.finished = 0
-        self.job_events = JobEvents(lambda n, d: self.events.append((n, d)), "translate_filenames", job_id)
-
-    def emit(self, name, detail):
-        self.events.append((name, detail))
-
-    def names(self):
-        return [n for n, _ in self.events]
-
-    def of(self, name):
-        return [d for n, d in self.events if n == name]
-
-
-def wait_for_done(cap):
-    for _ in range(200):
-        if "audiotools:done" in cap.names():
-            return
-        threading.Event().wait(0.05)
-    pytest.fail("el job no terminó a tiempo")
+class Capture(EventCapture):
+    TOOL = "translate_filenames"
 
 
 def run_job(backend=None, **opt_overrides):

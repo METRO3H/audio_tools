@@ -5,11 +5,9 @@ traducidos, no con archivos escritos. Eso es ChaptersAction.apply, que se prueba
 tests/test_chapters_metadata.py para el "subprocess simulado" de embed_chapters, y el final de
 este archivo para apply() en sí).
 """
-import threading
-
 import pytest
 
-from core.jobs import JobEvents
+from _fakes import EventCapture, FakeBackendBase, wait_for_done
 from core.models import ChaptersOptions
 from core.translation.chapters_action import ChaptersAction
 from core.translation.chapters_runner import ChaptersTranslateRunner
@@ -72,7 +70,7 @@ def test_planning_has_no_side_effects(tmp_path):
 # ── run_translate_chapters_job, con un backend simulado ──────────────────
 
 
-class FakeBackend:
+class FakeBackend(FakeBackendBase):
     """
     translate_texts traduce de a lotes (ver ModelManager): un solo create_chat_completion por
     lote, respuesta "1: x\n2: y\n...". `prefix` se antepone a cada título para distinguir
@@ -83,21 +81,6 @@ class FakeBackend:
         self.prefix = prefix
         self.calls = 0
 
-    def list_models(self):
-        return ["fake.gguf"]
-
-    def load(self, model, n_gpu_layers, n_ctx):
-        pass
-
-    def unload(self):
-        pass
-
-    def is_loaded(self):
-        return True
-
-    def get_vram_snapshot(self):
-        return None
-
     def create_chat_completion(self, messages, temperature, max_tokens=-1, stream=True):
         self.calls += 1
         user = messages[-1]["content"]
@@ -105,34 +88,11 @@ class FakeBackend:
         # model_manager.py); la respuesta esperada es ese mismo formato.
         import re
         ids = re.findall(r"^(\d+): ", user, re.MULTILINE)
-        text = "\n".join(f"{i}: {self.prefix}{i}" for i in ids)
-        mid = len(text) // 2
-        return iter([{"choices": [{"delta": {"content": text[:mid]}}]},
-                     {"choices": [{"delta": {"content": text[mid:]}}]}])
+        return self.stream("\n".join(f"{i}: {self.prefix}{i}" for i in ids))
 
 
-class Capture:
-    def __init__(self, job_id="job-1"):
-        self.events = []
-        self.finished = 0
-        self.job_events = JobEvents(lambda n, d: self.events.append((n, d)), "translate_chapters", job_id)
-
-    def emit(self, name, detail):
-        self.events.append((name, detail))
-
-    def names(self):
-        return [n for n, _ in self.events]
-
-    def of(self, name):
-        return [d for n, d in self.events if n == name]
-
-
-def wait_for_done(cap):
-    for _ in range(200):
-        if "audiotools:done" in cap.names():
-            return
-        threading.Event().wait(0.05)
-    pytest.fail("el job no terminó a tiempo")
+class Capture(EventCapture):
+    TOOL = "translate_chapters"
 
 
 def run_job(tmp_path, names=("a.mp4",), backend=None, **opt_overrides):
