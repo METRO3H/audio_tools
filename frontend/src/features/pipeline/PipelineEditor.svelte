@@ -185,7 +185,7 @@
 <div class="flex h-full flex-col">
    <ViewHeader title="Pipeline · editar" goHome={goBack} backLabel="Pipeline" />
 
-   <main class="flex-1 overflow-y-auto px-8 pb-8">
+   <main class="flex-1 overflow-y-auto [scrollbar-gutter:stable] px-8 pb-8">
       <div class="mx-auto flex max-w-3xl flex-col gap-5 pt-8">
          <Field label="Nombre del pipeline" for="pipeline-name">
             <input id="pipeline-name" type="text" bind:value={tpl.name} class={inputClass} />
@@ -229,8 +229,9 @@
          </div>
 
          <!-- Fuentes -->
-         {#if tab === "sources"}
-            <div id="pipeline-panel-sources" role="tabpanel" aria-labelledby="pipeline-tab-sources" class="flex flex-col gap-2">
+         <!-- Los dos paneles en la misma celda: el área mide lo que el más alto, y cambiar de pestaña no mueve nada. -->
+         <div class="grid items-start">
+            <div id="pipeline-panel-sources" role="tabpanel" style="grid-area: 1 / 1" style:visibility={tab === "sources" ? null : "hidden"} inert={tab !== "sources"} aria-labelledby="pipeline-tab-sources" class="flex flex-col gap-2">
                <div class="flex items-center justify-between">
                   <p class="text-xs text-white/40">De dónde salen los archivos.</p>
                   <div class="flex gap-3 text-xs">
@@ -299,11 +300,11 @@
                   </div>
                {/each}
             </div>
-         {/if}
+
 
          <!-- Pasos -->
-         {#if tab === "steps"}
-            <div id="pipeline-panel-steps" role="tabpanel" aria-labelledby="pipeline-tab-steps" class="flex flex-col gap-2">
+
+            <div id="pipeline-panel-steps" role="tabpanel" style="grid-area: 1 / 1" style:visibility={tab === "steps" ? null : "hidden"} inert={tab !== "steps"} aria-labelledby="pipeline-tab-steps" class="flex flex-col gap-2">
                <p class="text-xs text-white/40">Se ejecutan en este orden.</p>
                {#each tpl.steps as step, index (step.id)}
                   {@const tool = tools[step.tool]}
@@ -376,7 +377,7 @@
                   </button>
                </div>
             </div>
-         {/if}
+         </div>
 
          <div class="flex flex-wrap items-center gap-3 border-t border-white/5 pt-4">
             <button type="button" class="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/80 hover:text-white disabled:opacity-40"

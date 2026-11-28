@@ -293,6 +293,20 @@ describe("PipelineEditor", () => {
       expect(screen.getAllByRole("article")).toHaveLength(4);
    });
 
+   it("cambiar de pestaña no cambia el alto: los dos paneles siguen montados y el inactivo queda oculto e inerte", async () => {
+      mountEditor();
+      await settle();
+      const panel = (id) => document.getElementById(`pipeline-panel-${id}`);
+      expect(panel("steps")).toBeTruthy();
+      expect(panel("steps").style.visibility).toBe("hidden");
+      expect(panel("steps").inert).toBe(true);
+      expect(panel("sources").inert).toBeFalsy();
+      await openTab("Pasos");
+      expect(panel("sources").style.visibility).toBe("hidden");
+      expect(panel("steps").style.visibility).toBe("");
+      expect(panel("sources").style.gridArea).toBe(panel("steps").style.gridArea);
+   });
+
    it("el mapa de conexiones está siempre a la vista y un clic en un nodo va a esa fuente o paso", async () => {
       mountEditor();
       await settle();
