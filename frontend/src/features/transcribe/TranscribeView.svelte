@@ -14,6 +14,7 @@
    import FileList from "@shared/components/FileList.svelte";
    import Modal from "@shared/ui/Modal.svelte";
    import Field from "@shared/ui/Field.svelte";
+   import Select from "@shared/ui/Select.svelte";
    import SegmentedControl from "@shared/ui/SegmentedControl.svelte";
    import SwitchField from "@shared/ui/SwitchField.svelte";
    import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
@@ -255,17 +256,13 @@
                   class="min-w-0"
                   help="Modelos más grandes suelen ser más precisos, pero consumen más memoria y tardan más."
                >
-                  <select
+                  <Select
                      id="transcribe-model"
                      value={modelSize}
-                     onchange={(event) => (cfg.modelSize = event.currentTarget.value)}
+                     options={modelOptions}
+                     onchange={(v) => (cfg.modelSize = v)}
                      disabled={target.mode === "remote" && modelOptions.length === 0}
-                     class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none transition-colors focus:border-indigo-500/50 disabled:opacity-40 cursor-pointer"
-                  >
-                     {#each modelOptions as size (size)}
-                        <option value={size} class="bg-zinc-900 text-white">{size}</option>
-                     {/each}
-                  </select>
+                  />
                   {#if target.mode === "remote" && modelOptions.length === 0}
                      <span class="text-xs text-yellow-400">No hay modelos disponibles en este mediador.</span>
                   {/if}
@@ -277,16 +274,12 @@
                   class="min-w-0"
                   help="Selecciona el idioma del audio para mejorar la precisión y velocidad de la transcripción."
                >
-                  <select
+                  <Select
                      id="transcribe-language"
                      value={language}
-                     onchange={(event) => changeLanguage(event.currentTarget.value)}
-                     class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none transition-colors focus:border-indigo-500/50 cursor-pointer"
-                  >
-                     {#each caps.languages as lang (lang.code)}
-                        <option value={lang.code} class="bg-zinc-900 text-white">{lang.label}</option>
-                     {/each}
-                  </select>
+                     options={caps.languages.map((l) => ({ value: l.code, label: l.label }))}
+                     onchange={changeLanguage}
+                  />
                </Field>
 
                <Field
@@ -295,16 +288,12 @@
                   class="min-w-0"
                   help="Controla la precisión numérica y el uso de memoria del modelo."
                >
-                  <select
+                  <Select
                      id="transcribe-compute-type"
                      value={computeType}
-                     onchange={(event) => (cfg.computeType = event.currentTarget.value)}
-                     class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none transition-colors focus:border-indigo-500/50 cursor-pointer"
-                  >
-                     {#each computeOptions as ct (ct)}
-                        <option value={ct} class="bg-zinc-900 text-white">{ct}</option>
-                     {/each}
-                  </select>
+                     options={computeOptions}
+                     onchange={(v) => (cfg.computeType = v)}
+                  />
                </Field>
             </div>
 
@@ -316,16 +305,12 @@
                   class="min-w-0"
                   help="Número de hipótesis que el modelo evalúa en paralelo. Un valor más alto puede mejorar el resultado, pero es más lento."
                >
-                  <select
+                  <Select
                      id="beam-size"
                      value={beamSize}
-                     onchange={(event) => (cfg.beamSize = Number(event.currentTarget.value))}
-                     class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none transition-colors focus:border-indigo-500/50 cursor-pointer"
-                  >
-                     {#each caps.beam_sizes as n (n)}
-                        <option value={n} class="bg-zinc-900 text-white">{n}</option>
-                     {/each}
-                  </select>
+                     options={caps.beam_sizes}
+                     onchange={(v) => (cfg.beamSize = Number(v))}
+                  />
                </Field>
 
                <Field
@@ -334,16 +319,12 @@
                   class="min-w-0"
                   help="SRT es el formato estándar para subtítulos. VTT es compatible con HTML5 y TXT exporta solo el texto."
                >
-                  <select
+                  <Select
                      id="transcribe-output-format"
                      value={outputFormat}
-                     onchange={(event) => (cfg.outputFormat = event.currentTarget.value)}
-                     class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none transition-colors focus:border-indigo-500/50 cursor-pointer"
-                  >
-                     {#each caps.output_formats as fmt (fmt)}
-                        <option value={fmt} class="bg-zinc-900 text-white">.{fmt}</option>
-                     {/each}
-                  </select>
+                     options={caps.output_formats.map((fmt) => ({ value: fmt, label: "." + fmt }))}
+                     onchange={(v) => (cfg.outputFormat = v)}
+                  />
                </Field>
 
                <Field
@@ -360,9 +341,8 @@
                      placeholder={languageLabel}
                      class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/20 outline-none transition-colors focus:border-indigo-500/50"
                   />
-                  {#if appConfig.baseFolder}
-                     <span class="truncate text-xs text-white/20">→ {outputHint}</span>
-                  {/if}
+                  <!-- Línea reservada aunque no haya carpeta base: así no empuja lo de abajo al elegirla. -->
+                  <span class="min-h-4 truncate text-xs text-white/20">{appConfig.baseFolder ? `→ ${outputHint}` : ""}</span>
                </Field>
             </div>
 

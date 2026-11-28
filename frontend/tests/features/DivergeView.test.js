@@ -1,4 +1,4 @@
-import { render, screen, cleanup, fireEvent } from "@testing-library/svelte";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 
@@ -42,6 +42,8 @@ function plan(names, { outputDir = "C:\\Proj\\audios\\parts" } = {}) {
 }
 
 const runButton = () => screen.getByRole("button", { name: "Ejecutar diverge" });
+const modeButton = (name) =>
+   within(screen.getByRole("group", { name: "Modo de segmentación" })).getByRole("button", { name });
 const countText = () => screen.queryByText(/^\d+ segmentos$/)?.textContent.trim() ?? null;
 
 /** Elige un archivo a mano y deja listo el plan inicial. */
@@ -92,6 +94,25 @@ describe("DivergeView: plan desde el backend", () => {
          use_subfolder: true,
          duration_seconds: 3600,
       });
+   });
+
+   it("el archivo aparece ya con sus capítulos: nunca se ve 'sin capítulos' ni se planifica a medias", async () => {
+      let resolveChapters;
+      bridge.pick_files.mockResolvedValue([FILE]);
+      bridge.get_file_info.mockResolvedValue({ name: "show.mp3", size_mb: 10, duration_seconds: 3600 });
+      bridge.get_chapters_for_file.mockReturnValue(new Promise((r) => (resolveChapters = r)));
+      screen.getByRole("button", { name: "Seleccionar manualmente" }).click();
+      await settle();
+
+      // Capítulos todavía leyéndose: ni el archivo, ni el aviso de "sin capítulos", ni un plan.
+      expect(screen.queryByText("show.mp3")).toBeNull();
+      expect(screen.queryByText(/no tiene capítulos/)).toBeNull();
+      expect(bridge.plan_diverge).not.toHaveBeenCalled();
+
+      resolveChapters(CHAPTERS);
+      await settle();
+      expect(screen.getByText("show.mp3")).toBeTruthy();
+      expect(bridge.plan_diverge.mock.calls.map(([o]) => o.segment_mode)).toEqual(["chapters"]);
    });
 
    it("el botón Ejecutar se habilita solo cuando llega el plan", async () => {
@@ -295,8 +316,17 @@ describe("DivergeView: configuración recordada", () => {
       await remount({ mediaType: "audio", segmentMode: "interval", intervalMins: 20, useSubfolder: true });
       await loadFile({ chapters: CHAPTERS });
       await settle();
-      expect(screen.getByRole("radio", { name: /Chapters/ }).checked).toBe(true);
-      expect(screen.getByRole("radio", { name: "Intervalo fijo" }).checked).toBe(false);
+      expect(modeButton(/^Capítulos/).getAttribute("aria-pressed")).toBe("true");
+      expect(modeButton("Intervalo fijo").getAttribute("aria-pressed")).toBe("false");
+   });
+
+   it("sin capítulos, el modo Capítulos queda deshabilitado y se usa el intervalo", async () => {
+      await remount();
+      await loadFile({ chapters: [] });
+      await settle();
+      expect(modeButton("Capítulos").disabled).toBe(true);
+      expect(modeButton("Intervalo fijo").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByText(/no tiene capítulos/)).toBeTruthy();
    });
 
    it("los cambios se guardan: subcarpeta e intervalo", async () => {
@@ -372,9 +402,8 @@ describe("DivergeView: ejecución", () => {
    it("no ejecuta mientras el plan está pendiente (aunque se fuerce el clic)", async () => {
       await loadFile();
       await settle();
-      const input = screen.getByLabelText("Chapters (2)", { exact: false });
-      expect(input).toBeTruthy();
-      screen.getByLabelText("Intervalo fijo").click(); // cambia de modo => nuevo plan pendiente
+      expect(modeButton("Capítulos (2)")).toBeTruthy();
+      modeButton("Intervalo fijo").click(); // cambia de modo => nuevo plan pendiente
       await flush();
       runButton().click();
       await flush();

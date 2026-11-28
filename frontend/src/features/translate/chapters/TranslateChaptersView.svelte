@@ -150,7 +150,7 @@
    <Modal onClose={() => (showInfoModal = false)} size="xl" height="max-85" label="Info del publisher" class="gap-4">
       <div class="flex items-center justify-between">
          <h2 class="text-sm font-semibold text-white">Info del publisher</h2>
-         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" onclick={() => (showInfoModal = false)}>
+         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" aria-label="Cerrar" onclick={() => (showInfoModal = false)}>
             ✕
          </button>
       </div>
@@ -222,7 +222,7 @@
       <ViewHeader title={target.mode === "remote" ? "Translate — Chapters (remoto)" : "Translate — Chapters"} {goHome} />
 
       <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
-         <div class="flex w-full max-w-md flex-col gap-5">
+         <div class="flex w-full max-w-lg flex-col gap-5">
             <button
                class="self-start text-xs text-white/30 hover:text-white transition-colors cursor-pointer"
                onclick={target.change}
@@ -236,8 +236,18 @@
                onPickFiles={selection.pickFiles}
                onRemove={selection.remove}
                loading={selection.loading}
+               height="fixed"
                label="Archivos"
                emptyText="Selecciona uno o más archivos con capítulos embebidos"
+            />
+
+            <TranslationSettings
+               {target}
+               {models}
+               storageKey="translate_chapters"
+               bind:settings
+               noModelsLabel={target.mode === "remote" ? "Sin modelos en el mediador" : "Sin modelos en /models"}
+               remoteNoModelsHint="Este mediador no tiene ningún .gguf copiado en translation_models/ todavía."
             />
 
             <!-- Info publisher + Prompt + Glossary -->
@@ -271,15 +281,6 @@
                   <span class="text-white/30 shrink-0 ml-2 truncate">{languageLabel(langConfig.selectedLanguage)}{glossaryDirty ? " ·" : ""}</span>
                </button>
             </div>
-
-            <TranslationSettings
-               {target}
-               {models}
-               storageKey="translate_chapters"
-               bind:settings
-               noModelsLabel={target.mode === "remote" ? "Sin modelos en el mediador" : "Sin modelos en /models"}
-               remoteNoModelsHint="Este mediador no tiene ningún .gguf copiado en translation_models/ todavía."
-            />
 
             <p class="text-[11px] text-white/25">
                No se escribe nada hasta confirmar la vista previa — los archivos originales no se tocan hasta ese paso.

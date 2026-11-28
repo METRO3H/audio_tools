@@ -57,7 +57,15 @@
     {/if}
   </div>
 
-  {#if autoHint}
+  <!-- Con altura fija la línea del aviso se reserva siempre (vacía si no hay aviso): si apareciera
+       al terminar de escanear, empujaría la caja y todo lo de abajo (layout shift). -->
+  {#if fixed}
+    <span
+      data-testid="file-list-hint"
+      class="min-h-4 truncate text-xs {autoHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}"
+      title={autoHint || undefined}
+    >{autoHint}</span>
+  {:else if autoHint}
     <span class="text-xs {autoHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}">
       {autoHint}
     </span>

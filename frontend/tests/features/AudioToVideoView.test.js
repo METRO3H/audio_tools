@@ -64,7 +64,7 @@ const runButton = () => screen.getByRole("button", { name: "Ejecutar Audio → V
 const savedConfig = () => JSON.parse(localStorage.getItem("audio_to_video_config"));
 const isSelected = (button) => button.className.includes("bg-indigo-600");
 
-async function mount({ saved, detected = ALL_GPUS } = {}) {
+async function mount({ saved, detected = ALL_GPUS, advanced = false } = {}) {
    cleanup();
    localStorage.clear();
    if (saved) localStorage.setItem("audio_to_video_config", JSON.stringify(saved));
@@ -72,7 +72,17 @@ async function mount({ saved, detected = ALL_GPUS } = {}) {
    render(AudioToVideoView, { props: { goHome: vi.fn() } });
    await flush();
    await flush();
+   if (advanced) await openOptions();
 }
+
+async function openOptions() {
+   await fireEvent.click(screen.getByRole("button", { name: "Opciones adicionales" }));
+   await flush();
+}
+
+const presetSelect = () => screen.getByLabelText("Preset");
+const resolutionSelect = () => screen.getByLabelText("Resolución (fondo negro)");
+const optionValues = (select) => [...select.options].map((o) => o.value);
 
 /** Elige audios a mano; los tamaños y duraciones salen del file_info falso. */
 async function pickFiles(paths = PATHS) {
@@ -106,16 +116,16 @@ describe("AudioToVideoView: encoder (bug verificado: la detección pisaba el enc
    });
 
    it("REGRESIÓN: cpu guardado se respeta aunque haya NVIDIA, y el preset guardado (fast) no se pisa con p4", async () => {
-      await mount({ saved: { encoder: "cpu", preset: "fast", fps: 1, crf: 23, resolution: "1280x720", copyAudio: true, showAdvanced: true } });
+      await mount({ advanced: true, saved: { encoder: "cpu", preset: "fast", fps: 1, crf: 23, resolution: "1280x720", copyAudio: true } });
       await settle();
       expect(isSelected(encoderButton("CPU (libx264)"))).toBe(true);
       expect(isSelected(encoderButton("NVIDIA (nvenc)"))).toBe(false);
-      expect(isSelected(screen.getByRole("button", { name: "fast" }))).toBe(true);
+      expect(presetSelect().value).toBe("fast");
       expect(savedConfig()).toMatchObject({ encoder: "cpu", preset: "fast" });
    });
 
    it("un encoder guardado que ya no está disponible cae al mejor disponible SIN borrar lo guardado", async () => {
-      await mount({ saved: { encoder: "nvidia", showAdvanced: true }, detected: { cpu: true, nvidia: false, amd: true, intel: false } });
+      await mount({ advanced: true, saved: { encoder: "nvidia" }, detected: { cpu: true, nvidia: false, amd: true, intel: false } });
       expect(isSelected(encoderButton("AMD (amf)"))).toBe(true);
       expect(savedConfig().encoder).toBe("nvidia"); // si vuelve la GPU, vuelve la elección
    });
@@ -173,23 +183,23 @@ describe("AudioToVideoView: encoder (bug verificado: la detección pisaba el enc
 
 describe("AudioToVideoView: presets y valores guardados", () => {
    it("cada encoder ofrece sus presets y arranca en el suyo por defecto (cpu medium, nvidia p4)", async () => {
-      await mount({ saved: { showAdvanced: true } }); // automático → nvidia
-      expect(isSelected(screen.getByRole("button", { name: "p4" }))).toBe(true);
-      expect(screen.queryByRole("button", { name: "medium" })).toBeNull();
+      await mount({ advanced: true }); // automático → nvidia
+      expect(presetSelect().value).toBe("p4");
+      expect(optionValues(presetSelect())).not.toContain("medium");
 
       await fireEvent.click(encoderButton("CPU (libx264)"));
       await flush();
-      expect(isSelected(screen.getByRole("button", { name: "medium" }))).toBe(true); // antes caía en «faster»
-      expect(screen.queryByRole("button", { name: "p4" })).toBeNull();
+      expect(presetSelect().value).toBe("medium"); // antes caía en «faster»
+      expect(optionValues(presetSelect())).not.toContain("p4");
    });
 
    it("el preset elegido para un encoder vuelve al volver a él", async () => {
-      await mount({ saved: { showAdvanced: true } });
-      await fireEvent.click(screen.getByRole("button", { name: "p6" }));
+      await mount({ advanced: true });
+      await fireEvent.change(presetSelect(), { target: { value: "p6" } });
       await fireEvent.click(encoderButton("CPU (libx264)"));
       await fireEvent.click(encoderButton("NVIDIA (nvenc)"));
       await flush();
-      expect(isSelected(screen.getByRole("button", { name: "p6" }))).toBe(true);
+      expect(presetSelect().value).toBe("p6");
    });
 
    it("valores guardados fuera de lo permitido se corrigen en lo que se envía, sin romper nada", async () => {
@@ -201,17 +211,17 @@ describe("AudioToVideoView: presets y valores guardados", () => {
    });
 
    it("los fps, las resoluciones y el rango de calidad vienen del backend", async () => {
-      await mount({ saved: { showAdvanced: true } });
+      await mount({ advanced: true });
       for (const f of ["1", "24", "30", "60"]) expect(screen.getByRole("button", { name: f })).toBeTruthy();
-      for (const r of CAPS.resolutions) expect(screen.getByRole("button", { name: r })).toBeTruthy();
+      expect(optionValues(resolutionSelect())).toEqual(CAPS.resolutions);
       const slider = screen.getByLabelText(/Calidad/);
       expect([slider.min, slider.max]).toEqual(["0", "51"]);
    });
 
    it("el texto del fondo negro sigue a la resolución elegida (antes decía siempre 1280×720)", async () => {
-      await mount({ saved: { showAdvanced: true } });
+      await mount({ advanced: true });
       expect(screen.getByText("Fondo negro 1280×720")).toBeTruthy();
-      await fireEvent.click(screen.getByRole("button", { name: "1920x1080" }));
+      await fireEvent.change(resolutionSelect(), { target: { value: "1920x1080" } });
       await flush();
       expect(screen.getByText("Fondo negro 1920×1080")).toBeTruthy();
    });
@@ -352,7 +362,7 @@ describe("AudioToVideoView: carpeta, archivos e imagen", () => {
       await mount();
       await fireEvent.click(screen.getByRole("button", { name: "Cambiar" }));
       await flush();
-      await fireEvent.click(screen.getByRole("button", { name: "Quitar" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Quitar imagen" }));
       await flush();
       expect(screen.getByText("Fondo negro 1280×720")).toBeTruthy();
    });
@@ -468,7 +478,7 @@ describe("AudioToVideoView: selectores (SegmentedControl)", () => {
    });
 
    it("fps y audio también son grupos con nombre y estado", async () => {
-      await mount({ saved: { showAdvanced: true, fps: 30, copyAudio: false } });
+      await mount({ advanced: true, saved: { fps: 30, copyAudio: false } });
       expect(screen.getByRole("group", { name: "FPS" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "30" }).getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByRole("button", { name: "AAC 192k" }).getAttribute("aria-pressed")).toBe("true");
@@ -476,16 +486,39 @@ describe("AudioToVideoView: selectores (SegmentedControl)", () => {
    });
 
    it("elegir audio Copy / AAC, fps y resolución los guarda", async () => {
-      await mount({ saved: { showAdvanced: true } });
+      await mount({ advanced: true });
       await fireEvent.click(screen.getByRole("button", { name: "AAC 192k" }));
       await fireEvent.click(screen.getByRole("button", { name: "24" }));
-      await fireEvent.click(screen.getByRole("button", { name: "3840x2160" }));
+      await fireEvent.change(resolutionSelect(), { target: { value: "3840x2160" } });
       await flush();
       expect(savedConfig()).toMatchObject({ copyAudio: false, fps: 24, resolution: "3840x2160" });
    });
 
    it("la etiqueta de la calidad queda asociada a su control", async () => {
-      await mount({ saved: { showAdvanced: true, crf: 30 } });
+      await mount({ advanced: true, saved: { crf: 30 } });
       expect(screen.getByLabelText(/Calidad/).value).toBe("30");
+   });
+
+   it("las opciones adicionales viven en un modal: cerrado al abrir la vista, Listo lo cierra", async () => {
+      await mount();
+      expect(screen.queryByLabelText("Preset")).toBeNull();
+
+      await openOptions();
+      expect(screen.getByRole("dialog", { name: "Opciones adicionales" })).toBeTruthy();
+      expect(screen.getByLabelText("Preset")).toBeTruthy();
+
+      await fireEvent.click(screen.getByRole("button", { name: "Listo" }));
+      await flush();
+      expect(screen.queryByLabelText("Preset")).toBeNull();
+      expect(savedConfig()).not.toHaveProperty("showAdvanced"); // abrirlo no es una preferencia
+   });
+
+   it("con una imagen de fondo, la resolución no se ofrece (se usa el tamaño de la imagen)", async () => {
+      bridge.pick_image.mockResolvedValue("C:/Proj/images/cover.jpg");
+      await mount();
+      await fireEvent.click(screen.getByRole("button", { name: "Cambiar" }));
+      await flush();
+      await openOptions();
+      expect(screen.queryByLabelText("Resolución (fondo negro)")).toBeNull();
    });
 });

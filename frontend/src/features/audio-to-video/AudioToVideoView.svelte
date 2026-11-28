@@ -8,6 +8,10 @@
    import { useFileSelection } from "@shared/state/useFileSelection.svelte.js";
    import Spinner from "@shared/ui/Spinner.svelte";
    import Field from "@shared/ui/Field.svelte";
+   import Select from "@shared/ui/Select.svelte";
+   import Modal from "@shared/ui/Modal.svelte";
+   import HoverCard from "@shared/ui/HoverCard.svelte";
+   import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
    import SegmentedControl from "@shared/ui/SegmentedControl.svelte";
    import ProcessingView from "@shared/components/ProcessingView.svelte";
    import ViewHeader from "@shared/components/ViewHeader.svelte";
@@ -49,8 +53,9 @@
       preset: "medium",
       resolution: "1280x720",
       copyAudio: true,
-      showAdvanced: false,
    });
+
+   let showAdditionalOptions = $state(false);
 
    // Lo que el backend sabe codificar (encoders, presets, fps, resoluciones).
    const caps = $derived(appConfig.videoEncoding);
@@ -96,13 +101,6 @@
    const crf = $derived(Math.min(caps.quality_range[1], Math.max(caps.quality_range[0], cfg.crf)));
 
    // ── Carga ────────────────────────────────────────────────────────────────────
-
-   async function pickBaseFolder() {
-      const folder = await bridge.pick_folder();
-      if (!folder) return;
-      appConfig.setBaseFolder(folder);
-      await loadAll(folder);
-   }
 
    async function loadAll(folder) {
       await Promise.all([selection.loadFromFolder(folder), loadImage(folder)]);
@@ -207,26 +205,15 @@
       <ViewHeader title="Audio → Video" {goHome} />
 
       <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
-         <div class="flex w-full max-w-md flex-col gap-5">
-            <!-- Carpeta base -->
-            <Field label="Carpeta base">
-               <button
-                  class="flex items-center gap-2 rounded-lg border border-white/10
-                   bg-white/5 px-3 py-2 text-xs text-left transition-all
-                   hover:border-white/20"
-                  onclick={pickBaseFolder}
-               >
-                  <span>📁</span>
-                  <span class="truncate text-white/60">
-                     {appConfig.baseFolder || "Sin seleccionar"}
-                  </span>
-               </button>
-            </Field>
+         <div class="flex w-full max-w-lg flex-col gap-5">
+            <BaseFolderPicker onPick={loadAll} />
 
             <!-- Archivos de audio -->
             <FileList
                fileInfos={selection.files}
                autoHint={selection.hint}
+               loading={selection.loading}
+               height="fixed"
                onPickFiles={selection.pickFiles}
                onRemove={selection.remove}
                emptyText={appConfig.baseFolder ? "No se encontraron audios" : "Selecciona una carpeta base primero"}
@@ -235,31 +222,33 @@
             <!-- Imagen de fondo -->
             <div class="flex flex-col gap-1.5">
                <div class="flex items-center justify-between">
-                  <span class="text-xs text-white/40">Imagen de fondo</span>
+                  <span class="flex items-center gap-1.5 text-xs text-white/40">
+                     Imagen de fondo
+                     <HoverCard text="Se toma la primera imagen de ./images, optimizada si hace falta. Sin imagen, el video usa un fondo negro." />
+                  </span>
                   <div class="flex gap-2">
                      <button class="text-xs text-indigo-400 hover:text-indigo-300 transition-colors" onclick={pickImage}>
                         Cambiar
                      </button>
                      {#if imageInfo}
-                        <button class="text-xs text-white/30 hover:text-red-400 transition-colors" onclick={clearImage}>
+                        <button class="text-xs text-white/30 hover:text-red-400 transition-colors" onclick={clearImage} aria-label="Quitar imagen">
                            Quitar
                         </button>
                      {/if}
                   </div>
                </div>
 
-               {#if imageHint}
-                  <span class="text-xs {imageHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}">
-                     {imageHint}
-                  </span>
-               {/if}
+               <!-- Línea del aviso reservada y caja de alto fijo: detectar la imagen no mueve nada. -->
+               <span class="min-h-4 truncate text-xs {imageHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}">
+                  {imageHint}
+               </span>
 
                {#if imageInfo}
                   <div
-                     class="flex items-center gap-2 rounded-lg border border-white/10
-                        bg-white/5 px-3 py-2 text-xs text-white/60"
+                     class="flex h-10 items-center gap-2 rounded-lg border border-white/10
+                        bg-white/5 px-3 text-xs text-white/60"
                   >
-                     <span>🖼</span>
+                     <span aria-hidden="true">🖼</span>
                      <span class="truncate">{imageInfo.name}</span>
                      {#if imageInfo.optimized}
                         <span class="shrink-0 text-white/30">(optimizada)</span>
@@ -267,124 +256,58 @@
                   </div>
                {:else}
                   <div
-                     class="rounded-lg border border-dashed border-white/10 p-3
-                        text-center text-xs text-white/20"
+                     class="flex h-10 items-center justify-center rounded-lg border border-dashed border-white/10
+                        px-3 text-xs text-white/20"
                   >
                      Fondo negro {resolution.replace("x", "×")}
                   </div>
                {/if}
             </div>
 
-            <!-- Encoder -->
-            <Field label="Encoder">
-               {#if detectingEncoders}
-                  <div class="flex items-center gap-2">
-                     <Spinner size={12} color="text-white/30" duration="1s" />
-                     <span class="text-xs text-white/20">Detectando...</span>
-                  </div>
-               {/if}
-               <SegmentedControl
-                  label="Encoder"
-                  size="sm"
-                  wrap
-                  value={encoder}
-                  options={caps.encoders.map((e) => ({ value: e.id, label: e.label, disabled: !isAvailable(e.id) }))}
-                  onchange={(id) => (cfg.encoder = id)}
-               />
-               {#if detectError}
-                  <span role="alert" class="text-xs text-yellow-400">{detectError}</span>
-               {/if}
-            </Field>
+            <!-- Codificación -->
+            <div class="flex flex-col gap-4 border-t border-white/5 pt-4">
+               <Field label="Encoder" help="Las opciones por GPU (NVIDIA, AMD, Intel) son mucho más rápidas; solo se habilitan las que esta PC tiene. CPU funciona siempre.">
+                  {#if detectingEncoders}
+                     <div class="flex items-center gap-2">
+                        <Spinner size={12} color="text-white/30" duration="1s" />
+                        <span class="text-xs text-white/20">Detectando...</span>
+                     </div>
+                  {/if}
+                  <SegmentedControl
+                     label="Encoder"
+                     size="sm"
+                     wrap
+                     value={encoder}
+                     options={caps.encoders.map((e) => ({ value: e.id, label: e.label, disabled: !isAvailable(e.id) }))}
+                     onchange={(id) => (cfg.encoder = id)}
+                  />
+                  {#if detectError}
+                     <span role="alert" class="text-xs text-yellow-400">{detectError}</span>
+                  {/if}
+               </Field>
 
-            <!-- FPS -->
-            <Field label="FPS">
-               <SegmentedControl
-                  label="FPS"
-                  size="sm"
-                  value={fps}
-                  options={caps.fps.map((f) => ({ value: f, label: String(f) }))}
-                  onchange={(f) => (cfg.fps = f)}
-               />
-            </Field>
+               <Field label="FPS" help="Cuadros por segundo del video. Con una imagen fija, 1 fps basta y genera archivos más chicos.">
+                  <SegmentedControl
+                     label="FPS"
+                     size="sm"
+                     value={fps}
+                     options={caps.fps.map((f) => ({ value: f, label: String(f) }))}
+                     onchange={(f) => (cfg.fps = f)}
+                  />
+               </Field>
+            </div>
 
-            <!-- Toggle opciones avanzadas -->
             <button
-               class="flex items-center gap-2 text-xs text-white/30 hover:text-white/60
-                 transition-colors w-fit"
-               onclick={() => (cfg.showAdvanced = !cfg.showAdvanced)}
+               type="button"
+               class="self-start text-xs text-white/40 transition-colors hover:text-white/70"
+               onclick={() => (showAdditionalOptions = true)}
             >
-               <span>{cfg.showAdvanced ? "▼" : "▶"}</span>
-               <span>Opciones avanzadas</span>
+               Opciones adicionales
             </button>
 
-            {#if cfg.showAdvanced}
-               <div class="flex flex-col gap-4 rounded-xl border border-white/5 bg-white/3 p-4">
-                  <!-- CRF -->
-                  <Field label="Calidad (CRF) — menor es mejor" for="crf">
-                     <input
-                        id="crf"
-                        type="range"
-                        value={crf}
-                        oninput={(e) => (cfg.crf = Number(e.currentTarget.value))}
-                        min={caps.quality_range[0]}
-                        max={caps.quality_range[1]}
-                        step="1"
-                        class="accent-indigo-500 w-full"
-                     />
-                     <div class="flex justify-between text-xs text-white/20">
-                        <span>{caps.quality_range[0]} (mejor)</span>
-                        <span class="text-white/50">{crf}</span>
-                        <span>{caps.quality_range[1]} (peor)</span>
-                     </div>
-                  </Field>
-
-                  <!-- Preset -->
-                  <Field label="Preset">
-                     <SegmentedControl
-                        label="Preset"
-                        size="sm"
-                        wrap
-                        value={preset}
-                        options={presetOptions.map((p) => ({ value: p, label: p }))}
-                        onchange={(p) => (cfg.preset = p)}
-                     />
-                  </Field>
-
-                  <!-- Resolución (solo si no hay imagen) -->
-                  {#if !imageInfo}
-                     <Field label="Resolución (fondo negro)">
-                        <SegmentedControl
-                           label="Resolución"
-                           size="sm"
-                           wrap
-                           value={resolution}
-                           options={caps.resolutions.map((r) => ({ value: r, label: r }))}
-                           onchange={(r) => (cfg.resolution = r)}
-                        />
-                     </Field>
-                  {/if}
-
-                  <!-- Audio -->
-                  <Field label="Audio">
-                     <SegmentedControl
-                        label="Audio"
-                        size="sm"
-                        wrap
-                        value={cfg.copyAudio}
-                        options={[
-                           { value: true, label: "Copy (sin re-encodear)" },
-                           { value: false, label: "AAC 192k" },
-                        ]}
-                        onchange={(copy) => (cfg.copyAudio = copy)}
-                     />
-                  </Field>
-               </div>
-            {/if}
-
             <!-- Salida: lo que dice el plan -->
-            {#if plan}
-               <span class="text-xs text-white/20 truncate">→ {plan.output_dir}</span>
-            {/if}
+            <!-- Línea reservada aunque no haya plan todavía: así no empuja el botón al llegar. -->
+            <span class="min-h-4 truncate text-xs text-white/20">{plan ? `→ ${plan.output_dir}` : ""}</span>
             {#if overwrites.length}
                <span class="text-xs text-yellow-400 break-words">
                   Ya existen y se sobrescribirán: {overwrites.slice(0, 3).join(", ")}{overwrites.length > 3
@@ -409,4 +332,93 @@
          </div>
       </main>
    </div>
+
+   {#if showAdditionalOptions}
+      <Modal
+         onClose={() => (showAdditionalOptions = false)}
+         size="xl"
+         height="max-85"
+         labelledby="a2v-options-title"
+         class="gap-5 overflow-y-auto"
+      >
+         <header class="flex shrink-0 items-center justify-between gap-3">
+            <div class="flex flex-col gap-1">
+               <h2 id="a2v-options-title" class="text-sm font-semibold text-white">Opciones adicionales</h2>
+               <p class="text-xs text-white/35">Calidad, velocidad y audio del video.</p>
+            </div>
+            <button
+               type="button"
+               class="rounded-md px-2 py-1 text-white/40 transition-colors hover:text-white"
+               aria-label="Cerrar"
+               onclick={() => (showAdditionalOptions = false)}
+            >
+               ✕
+            </button>
+         </header>
+
+         <Field label="Calidad (CRF)" for="crf" help="Menor es mejor calidad y archivo más grande. 23 es un buen equilibrio.">
+            <input
+               id="crf"
+               type="range"
+               value={crf}
+               oninput={(e) => (cfg.crf = Number(e.currentTarget.value))}
+               min={caps.quality_range[0]}
+               max={caps.quality_range[1]}
+               step="1"
+               class="w-full accent-indigo-500"
+            />
+            <div class="flex justify-between text-xs text-white/20">
+               <span>{caps.quality_range[0]} (mejor)</span>
+               <span class="text-white/50">{crf}</span>
+               <span>{caps.quality_range[1]} (peor)</span>
+            </div>
+         </Field>
+
+         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Preset" for="a2v-preset" class="min-w-0" help="Velocidad de codificación del encoder elegido. Más lento comprime mejor.">
+               <Select id="a2v-preset" value={preset} options={presetOptions} onchange={(p) => (cfg.preset = p)} />
+            </Field>
+
+            {#if !imageInfo}
+               <Field
+                  label="Resolución (fondo negro)"
+                  for="a2v-resolution"
+                  class="min-w-0"
+                  help="Solo aplica sin imagen: con imagen se usa su tamaño."
+               >
+                  <Select
+                     id="a2v-resolution"
+                     value={resolution}
+                     options={caps.resolutions.map((r) => ({ value: r, label: r.replace("x", "×") }))}
+                     onchange={(r) => (cfg.resolution = r)}
+                  />
+               </Field>
+            {/if}
+         </div>
+
+         <Field label="Audio" help="Copy mantiene el audio original sin pérdida; AAC lo recodifica (útil si el original no es compatible con MP4).">
+            <SegmentedControl
+               label="Audio"
+               size="sm"
+               fill
+               value={cfg.copyAudio}
+               options={[
+                  { value: true, label: "Copy (sin re-encodear)" },
+                  { value: false, label: "AAC 192k" },
+               ]}
+               onchange={(copy) => (cfg.copyAudio = copy)}
+            />
+         </Field>
+
+         <footer class="flex justify-end border-t border-white/5 pt-3">
+            <button
+               type="button"
+               class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+               onclick={() => (showAdditionalOptions = false)}
+            >
+               Listo
+            </button>
+         </footer>
+      </Modal>
+   {/if}
 {/if}

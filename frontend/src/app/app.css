@@ -5,7 +5,31 @@
   scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
 }
 
-/* ── Form controls: forzar tema oscuro en WebView2 ────────────────────
+/* ── Cursor de lo clickeable ──────────────────────────────────────────
+   Tailwind v4 dejó de poner `cursor: pointer` en los botones. Esto lo
+   devuelve para todo control clickeable, y marca los deshabilitados.
+   Va en @layer base: una utilidad (cursor-wait, cursor-default…) gana. */
+@layer base {
+  button,
+  [role="button"],
+  select,
+  summary,
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  input[type="color"],
+  input[type="file"] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+}
+
+/* ── Form controls: forzar tema oscuro en WebView2────────────────────
    El motor de WebView2 (Chromium) decide los colores del popup nativo
    de <select> en base al `color-scheme` del documento. Si no se declara,
    asume tema claro → texto claro de la app sobre fondo blanco del sistema

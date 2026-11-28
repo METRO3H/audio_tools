@@ -9,6 +9,8 @@
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import ExecutionModeGate from "@shared/components/ExecutionModeGate.svelte";
    import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
+   import FileList from "@shared/components/FileList.svelte";
+   import Field from "@shared/ui/Field.svelte";
    import TranslationSettings from "@shared/components/TranslationSettings.svelte";
    import Modal from "@shared/ui/Modal.svelte";
    import PromptEditorModal from "@shared/components/PromptEditorModal.svelte";
@@ -219,6 +221,7 @@
          <h2 class="text-sm font-semibold text-white">Título / info del publisher</h2>
          <button
             class="text-white/30 hover:text-white transition-colors cursor-pointer"
+            aria-label="Cerrar"
             onclick={() => (showTitleInfoModal = false)}
          >
             ✕
@@ -366,7 +369,7 @@
       <ViewHeader title={target.mode === "remote" ? "Translate (remoto)" : "Translate"} {goHome} />
 
       <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
-         <div class="flex w-full max-w-md flex-col gap-5">
+         <div class="flex w-full max-w-lg flex-col gap-5">
             <button
                class="self-start text-xs text-white/30 hover:text-white transition-colors cursor-pointer"
                onclick={target.change}
@@ -378,51 +381,15 @@
             <BaseFolderPicker onPick={loadSrt} />
 
             <!-- Archivos -->
-            <div class="flex flex-col gap-1.5">
-               <div class="flex items-center justify-between">
-                  <span class="text-xs text-white/40">
-                     Archivos .srt
-                     {#if fileInfos.length}
-                        <span class="text-white/20">({fileInfos.length})</span>
-                     {/if}
-                  </span>
-                  <button class="text-xs text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer" onclick={pickFiles}>
-                     Seleccionar manualmente
-                  </button>
-               </div>
-
-               {#if autoHint}
-                  <span class="text-xs {autoHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}">
-                     {autoHint}
-                  </span>
-               {/if}
-
-               {#if fileInfos.length}
-                  <ul class="flex flex-col gap-1 overflow-y-auto max-h-40">
-                     {#each fileInfos as file (file.path)}
-                        <li
-                           class="flex items-center justify-between rounded-lg
-                           bg-white/5 px-3 py-1.5 text-xs text-white/60 shrink-0"
-                        >
-                           <span class="truncate">{file.name}</span>
-                           <div class="flex shrink-0 items-center gap-2 ml-2">
-                              <button
-                                 class="text-white/20 hover:text-red-400 transition-colors cursor-pointer"
-                                 onclick={() => removeFile(file.path)}>✕</button
-                              >
-                           </div>
-                        </li>
-                     {/each}
-                  </ul>
-               {:else}
-                  <div
-                     class="rounded-lg border border-dashed border-white/10 p-4
-                        text-center text-xs text-white/20"
-                  >
-                     {appConfig.baseFolder ? "No se encontraron .srt" : "Selecciona una carpeta base primero"}
-                  </div>
-               {/if}
-            </div>
+            <FileList
+               {fileInfos}
+               {autoHint}
+               height="fixed"
+               label="Archivos .srt"
+               onPickFiles={pickFiles}
+               onRemove={removeFile}
+               emptyText={appConfig.baseFolder ? "No se encontraron .srt" : "Selecciona una carpeta base primero"}
+            />
 
             <TranslationSettings
                {target}
@@ -481,22 +448,21 @@
             </div>
 
             <!-- Carpeta de salida -->
-            <div class="flex flex-col gap-1.5">
-               <label class="text-xs text-white/40" for="outSub">Subcarpeta de salida</label>
-               <div class="flex items-center gap-2">
-                  <span class="text-xs text-white/30">transcriptions /</span>
-                  <input
-                     id="outSub"
-                     type="text"
-                     bind:value={langConfig.outputSubfolder}
-                     class="flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5
-                        text-xs text-white outline-none focus:border-indigo-500/50 transition-colors"
-                  />
-               </div>
-               {#if outputPath}
-                  <span class="text-[11px] text-white/25">{outputPath}</span>
-               {/if}
-            </div>
+            <Field
+               label="Subcarpeta de salida"
+               for="outSub"
+               help="Las traducciones se guardan en ./transcriptions/[subcarpeta], con el mismo nombre que cada .srt."
+            >
+               <input
+                  id="outSub"
+                  type="text"
+                  bind:value={langConfig.outputSubfolder}
+                  placeholder="english"
+                  class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/20 outline-none transition-colors focus:border-indigo-500/50"
+               />
+               <!-- Línea reservada aunque no haya carpeta base: así no empuja lo de abajo al elegirla. -->
+               <span class="min-h-4 truncate text-xs text-white/20">{outputPath ? `→ ${outputPath}` : ""}</span>
+            </Field>
 
             <!-- Botón -->
             <button

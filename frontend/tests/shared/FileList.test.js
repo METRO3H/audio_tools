@@ -126,6 +126,18 @@ describe("FileList: acciones", () => {
       expect(loading.container.querySelector(".h-44").textContent).toContain("Cargando archivos...");
    });
 
+   it("height=\"fixed\" reserva la línea del aviso aunque esté vacía: que aparezca no empuja la caja", async () => {
+      const { container, rerender } = render(FileList, { props: { fileInfos: [], height: "fixed", loading: true } });
+      const hint = screen.getByTestId("file-list-hint");
+      expect(hint.textContent).toBe("");
+      expect(hint.className).toContain("min-h-4");
+      expect(hint.nextElementSibling).toBe(container.querySelector(".h-44")); // la línea va justo encima de la caja
+
+      await rerender({ fileInfos: FILES, loading: false, autoHint: "✓ 2 archivo(s) detectados" });
+      expect(screen.getByTestId("file-list-hint")).toBe(hint); // el mismo nodo: solo cambia su texto
+      expect(hint.textContent).toBe("✓ 2 archivo(s) detectados");
+   });
+
    it("el tamaño por defecto (auto) no cambia: lista con máximo de altura y sin caja fija", () => {
       const { container } = render(FileList, { props: { fileInfos: FILES } });
       expect(container.querySelector(".h-44")).toBeNull();

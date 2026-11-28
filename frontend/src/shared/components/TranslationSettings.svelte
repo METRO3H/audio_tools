@@ -35,6 +35,8 @@
     *                    `models` está vacío — p. ej. qué carpeta llenar en el mediador
     */
 
+   import Field from "@shared/ui/Field.svelte";
+   import Select from "@shared/ui/Select.svelte";
    import { untrack } from "svelte";
    import { persisted } from "@shared/state/persisted.svelte.js";
 
@@ -80,61 +82,57 @@
 </script>
 
 {#if settings}
-   <div class="flex flex-col gap-1.5">
-      <span class="text-xs text-white/40">Modelo</span>
-      <select
-         bind:value={settings.selectedModel}
-         class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2
-            text-xs text-white outline-none focus:border-indigo-500/50 transition-colors cursor-pointer"
+   <div class="flex flex-col gap-4 border-t border-white/5 pt-4">
+      <Field
+         label="Modelo"
+         for="translationSettingsModel"
+         help="Modelo .gguf que traduce. En esta PC se listan los de /models; en remoto, los que tiene el mediador."
       >
-         {#if !models.length}
-            <option value="">{noModelsLabel}</option>
+         <Select
+            id="translationSettingsModel"
+            value={settings.selectedModel}
+            options={models.length ? models : [{ value: "", label: noModelsLabel }]}
+            onchange={(m) => (settings.selectedModel = m)}
+            disabled={!models.length}
+         />
+         {#if target.mode === "remote" && !models.length && remoteNoModelsHint}
+            <span class="text-xs text-yellow-400">{remoteNoModelsHint}</span>
          {/if}
-         {#each models as m (m)}
-            <option value={m}>{m}</option>
-         {/each}
-      </select>
-      {#if target.mode === "remote" && !models.length && remoteNoModelsHint}
-         <span class="text-xs text-yellow-400">{remoteNoModelsHint}</span>
-      {/if}
-   </div>
+      </Field>
 
-   <div class="grid grid-cols-3 gap-3">
-      <div class="flex flex-col gap-1.5">
-         <label class="text-[11px] text-white/40" for="translationSettingsGpuLayers">GPU layers</label>
-         <input
-            id="translationSettingsGpuLayers"
-            type="number"
-            bind:value={settings.nGpuLayers}
-            min="0"
-            class="w-full rounded-lg border border-white/10 bg-white/5 px-2 py-1.5
-               text-xs text-white text-center outline-none focus:border-indigo-500/50 transition-colors"
-         />
-      </div>
-      <div class="flex flex-col gap-1.5">
-         <label class="text-[11px] text-white/40" for="translationSettingsCtx">Contexto</label>
-         <input
-            id="translationSettingsCtx"
-            type="number"
-            bind:value={settings.nCtx}
-            min="512"
-            step="512"
-            class="w-full rounded-lg border border-white/10 bg-white/5 px-2 py-1.5
-               text-xs text-white text-center outline-none focus:border-indigo-500/50 transition-colors"
-         />
-      </div>
-      <div class="flex flex-col gap-1.5">
-         <label class="text-[11px] text-white/40" for="translationSettingsTemp">Temperatura</label>
-         <input
-            id="translationSettingsTemp"
-            type="number"
-            bind:value={settings.temperature}
-            min="0"
-            max="2"
-            step="0.1"
-            class="w-full rounded-lg border border-white/10 bg-white/5 px-2 py-1.5
-               text-xs text-white text-center outline-none focus:border-indigo-500/50 transition-colors"
-         />
+      <div class="grid grid-cols-3 gap-4">
+         <Field
+            label="GPU layers"
+            for="translationSettingsGpuLayers"
+            class="min-w-0"
+            help="Capas del modelo que se cargan en la GPU. Más capas es más rápido pero usa más VRAM; 0 usa solo la CPU."
+         >
+            <input id="translationSettingsGpuLayers" type="number" bind:value={settings.nGpuLayers} min="0" class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-center text-sm text-white outline-none transition-colors focus:border-indigo-500/50" />
+         </Field>
+         <Field
+            label="Contexto"
+            for="translationSettingsCtx"
+            class="min-w-0"
+            help="Tokens que el modelo ve a la vez (prompt + texto + respuesta). Más contexto usa más memoria."
+         >
+            <input id="translationSettingsCtx" type="number" bind:value={settings.nCtx} min="512" step="512" class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-center text-sm text-white outline-none transition-colors focus:border-indigo-500/50" />
+         </Field>
+         <Field
+            label="Temperatura"
+            for="translationSettingsTemp"
+            class="min-w-0"
+            help="Cuánto varía la respuesta. Valores bajos (0,1–0,4) dan traducciones más fieles y estables."
+         >
+            <input
+               id="translationSettingsTemp"
+               type="number"
+               bind:value={settings.temperature}
+               min="0"
+               max="2"
+               step="0.1"
+               class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-center text-sm text-white outline-none transition-colors focus:border-indigo-500/50"
+            />
+         </Field>
       </div>
    </div>
 {/if}

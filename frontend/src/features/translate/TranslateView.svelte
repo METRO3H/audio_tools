@@ -1,5 +1,6 @@
 <script>
    import ViewHeader from "@shared/components/ViewHeader.svelte";
+   import ToolRow from "@shared/components/ToolRow.svelte";
    import TranslateSrtView from "@translate/srt/TranslateSrtView.svelte";
    import TranslateChaptersView from "@translate/chapters/TranslateChaptersView.svelte";
    import TranslateFilenamesView from "@translate/filenames/TranslateFilenamesView.svelte";
@@ -7,6 +8,24 @@
    let { goHome } = $props();
 
    let activeSubTool = $state("menu"); // "menu" | "srt" | "chapters" | "filenames"
+
+   const SUB_TOOLS = [
+      {
+         id: "srt",
+         title: "Subtítulos .srt",
+         description: "Traduce subtítulos completos, bloque por bloque, con work info y título.",
+      },
+      {
+         id: "chapters",
+         title: "Capítulos",
+         description: "Traduce los títulos de capítulo incrustados en un audio o video.",
+      },
+      {
+         id: "filenames",
+         title: "Nombres de archivo",
+         description: "Escanea una carpeta y renombra lo que no esté en inglés, con confirmación.",
+      },
+   ];
 
    function backToMenu() {
       activeSubTool = "menu";
@@ -23,40 +42,16 @@
    <div class="flex h-full flex-col">
       <ViewHeader title="Translate" {goHome} />
 
-      <main class="flex flex-1 flex-col items-center justify-center px-8 py-10">
-         <div class="flex w-full max-w-md flex-col gap-3">
-            <button
-               class="flex flex-col gap-1 rounded-xl border border-white/10 bg-white/5
-                  px-5 py-4 text-left transition-all hover:border-indigo-400/40 hover:bg-white/[0.07]"
-               onclick={() => (activeSubTool = "srt")}
-            >
-               <span class="text-sm font-medium text-white">Traducir .srt</span>
-               <span class="text-xs text-white/40">
-                  Subtítulos completos, bloque por bloque, con work info y título
-               </span>
-            </button>
-
-            <button
-               class="flex flex-col gap-1 rounded-xl border border-white/10 bg-white/5
-                  px-5 py-4 text-left transition-all hover:border-indigo-400/40 hover:bg-white/[0.07]"
-               onclick={() => (activeSubTool = "chapters")}
-            >
-               <span class="text-sm font-medium text-white">Traducir chapters</span>
-               <span class="text-xs text-white/40">
-                  Títulos de capítulo embebidos en un archivo de audio/video
-               </span>
-            </button>
-
-            <button
-               class="flex flex-col gap-1 rounded-xl border border-white/10 bg-white/5
-                  px-5 py-4 text-left transition-all hover:border-indigo-400/40 hover:bg-white/[0.07]"
-               onclick={() => (activeSubTool = "filenames")}
-            >
-               <span class="text-sm font-medium text-white">Traducir nombres de archivo</span>
-               <span class="text-xs text-white/40">
-                  Escanea una carpeta y renombra lo que no esté en inglés, con confirmación
-               </span>
-            </button>
+      <main class="flex-1 overflow-y-auto px-8 py-10">
+         <div class="mx-auto flex max-w-2xl flex-col gap-2">
+            <h2 class="px-1 text-xs font-medium text-white/40">¿Qué quieres traducir?</h2>
+            <ul class="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10 bg-white/[0.02]">
+               {#each SUB_TOOLS as tool (tool.id)}
+                  <li>
+                     <ToolRow title={tool.title} description={tool.description} onclick={() => (activeSubTool = tool.id)} />
+                  </li>
+               {/each}
+            </ul>
          </div>
       </main>
    </div>

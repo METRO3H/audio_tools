@@ -9,7 +9,7 @@
     *   navigate  function(view) — callback para cambiar de vista
     */
 
-   import ToolRow from "@home/ToolRow.svelte";
+   import ToolRow from "@shared/components/ToolRow.svelte";
    import { appConfig } from "@shared/state/config.svelte.js";
    import { bridge } from "@shared/services/bridge.svelte.js";
 

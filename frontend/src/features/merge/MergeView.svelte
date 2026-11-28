@@ -10,7 +10,9 @@
    import ProcessingView from "@shared/components/ProcessingView.svelte";
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import FileList from "@shared/components/FileList.svelte";
+   import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
    import Field from "@shared/ui/Field.svelte";
+   import Select from "@shared/ui/Select.svelte";
    import SegmentedControl from "@shared/ui/SegmentedControl.svelte";
 
    let { goHome } = $props();
@@ -26,8 +28,8 @@
    let outputName = $state("");
 
    const MEDIA_TYPES = [
-      { value: "audio", label: "🎵 Audio" },
-      { value: "video", label: "🎬 Video" },
+      { value: "audio", label: "Audio" },
+      { value: "video", label: "Video" },
    ];
 
    // Los archivos con los que se va a trabajar: se detectan en la carpeta base o se eligen a mano.
@@ -68,10 +70,8 @@
 
    // ── Carpeta base ─────────────────────────────────────────────────────────────
 
-   async function pickBaseFolder() {
-      const folder = await bridge.pick_folder();
-      if (!folder) return;
-      appConfig.setBaseFolder(folder);
+   // BaseFolderPicker ya guardó la carpeta: el nombre vuelve a ser el de la carpeta nueva.
+   async function onBaseFolderPicked(folder) {
       outputName = "";
       await selection.loadFromFolder(folder);
    }
@@ -138,12 +138,13 @@
    <div class="flex h-full flex-col">
       <ViewHeader title="Merge" {goHome} />
 
-      <main class="flex flex-1 flex-col items-center justify-center px-8 py-10 overflow-y-auto">
-         <div class="flex w-full max-w-md flex-col gap-5">
-            <!-- Toggle Audio / Video -->
-            <Field label="Tipo">
+      <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
+         <div class="flex w-full max-w-lg flex-col gap-5">
+            <!-- Tipo: define qué carpeta se escanea (./audios o ./videos) y los formatos -->
+            <Field label="Tipo" help="Audio busca en ./audios y Video en ./videos. Al cambiarlo se vacía la lista.">
                <SegmentedControl
                   label="Tipo"
+                  size="sm"
                   options={MEDIA_TYPES}
                   bind:value={cfg.mediaType}
                   onchange={changeMediaType}
@@ -151,25 +152,13 @@
                />
             </Field>
 
-            <!-- Carpeta base -->
-            <Field label="Carpeta base">
-               <button
-                  class="flex items-center gap-2 rounded-lg border border-white/10
-                   bg-white/5 px-3 py-2 text-xs text-left transition-all
-                   hover:border-white/20"
-                  onclick={pickBaseFolder}
-               >
-                  <span>📁</span>
-                  <span class="truncate text-white/60">
-                     {appConfig.baseFolder || "Sin seleccionar"}
-                  </span>
-               </button>
-            </Field>
+            <BaseFolderPicker onPick={onBaseFolderPicked} />
 
-            <!-- Archivos -->
             <FileList
                fileInfos={selection.files}
                autoHint={selection.hint}
+               loading={selection.loading}
+               height="fixed"
                onPickFiles={selection.pickFiles}
                onRemove={selection.remove}
                emptyText={appConfig.baseFolder
@@ -177,39 +166,45 @@
                   : "Selecciona una carpeta base primero"}
             />
 
-            <!-- Nombre y formato -->
-            <Field label="Nombre de salida" for="merge-output-name">
-               <div class="flex gap-2">
+            <!-- Salida: nombre y formato -->
+            <div class="grid grid-cols-1 gap-4 border-t border-white/5 pt-4 sm:grid-cols-3">
+               <Field
+                  label="Nombre de salida"
+                  for="merge-output-name"
+                  class="min-w-0 sm:col-span-2"
+                  help="Nombre del archivo unido. Si lo dejas vacío se usa el de la carpeta base. Se guarda junto al primer archivo."
+               >
                   <input
                      id="merge-output-name"
                      type="text"
                      bind:value={outputName}
                      placeholder={folderName(appConfig.baseFolder) || "nombre"}
-                     class="flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2
-                     text-sm text-white placeholder-white/20 outline-none
-                     focus:border-indigo-500/50 transition-colors"
+                     class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/20 outline-none transition-colors focus:border-indigo-500/50"
                   />
-                  <select
+               </Field>
+
+               <Field
+                  label="Formato de salida"
+                  for="merge-output-format"
+                  class="min-w-0"
+                  help="Contenedor del archivo final. Los capítulos se incrustan con el nombre de cada archivo."
+               >
+                  <Select
+                     id="merge-output-format"
                      value={outputFormat}
-                     onchange={(e) => (cfg.outputFormat = e.currentTarget.value)}
-                     aria-label="Formato de salida"
-                     class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-2
-                     text-xs text-white/70 outline-none focus:border-indigo-500/50"
-                  >
-                     {#each formatOptions as fmt (fmt)}
-                        <option value={fmt}>{fmt}</option>
-                     {/each}
-                  </select>
-               </div>
-               {#if plan}
-                  <span class="text-xs text-white/20 truncate">→ {plan.output_name}</span>
-               {/if}
-               {#if excludedNames.length}
-                  <span class="text-xs text-yellow-400">
-                     Se excluirá del merge: {excludedNames.join(", ")} (es el archivo de salida)
-                  </span>
-               {/if}
-            </Field>
+                     options={formatOptions.map((fmt) => ({ value: fmt, label: "." + fmt }))}
+                     onchange={(v) => (cfg.outputFormat = v)}
+                  />
+               </Field>
+            </div>
+
+            <!-- Línea reservada aunque no haya plan todavía: así no empuja el botón al llegar. -->
+            <span class="min-h-4 truncate text-xs text-white/20">{plan ? `→ ${plan.output_name}` : ""}</span>
+            {#if excludedNames.length}
+               <span class="text-xs text-yellow-400">
+                  Se excluirá del merge: {excludedNames.join(", ")} (es el archivo de salida)
+               </span>
+            {/if}
 
             {#if planError}
                <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>

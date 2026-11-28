@@ -6,6 +6,7 @@
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import ExecutionModeGate from "@shared/components/ExecutionModeGate.svelte";
    import TranslationSettings from "@shared/components/TranslationSettings.svelte";
+   import Field from "@shared/ui/Field.svelte";
    import Modal from "@shared/ui/Modal.svelte";
    import PromptEditorModal from "@shared/components/PromptEditorModal.svelte";
    import ConfirmModal from "@shared/ui/ConfirmModal.svelte";
@@ -294,7 +295,7 @@
    <Modal onClose={() => (showInfoModal = false)} size="xl" height="max-85" label="Info del publisher" class="gap-4">
       <div class="flex items-center justify-between">
          <h2 class="text-sm font-semibold text-white">Info del publisher</h2>
-         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" onclick={() => (showInfoModal = false)}>✕</button>
+         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" aria-label="Cerrar" onclick={() => (showInfoModal = false)}>✕</button>
       </div>
       <textarea
          bind:value={publisherInfo}
@@ -351,7 +352,7 @@
    <Modal onClose={() => (showModelLogModal = false)} size="2xl" height="max-85" label="Log del modelo" class="gap-4">
       <div class="flex items-center justify-between shrink-0">
          <h2 class="text-sm font-semibold text-white">Log del modelo</h2>
-         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" onclick={() => (showModelLogModal = false)}>✕</button>
+         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" aria-label="Cerrar" onclick={() => (showModelLogModal = false)}>✕</button>
       </div>
       <p class="text-[11px] text-white/30 shrink-0">
          Salida cruda tal cual la generó el modelo (incluye razonamiento si el modelo lo generó, sin filtrar nada).
@@ -598,22 +599,24 @@
       <ViewHeader title={target.mode === "remote" ? "Translate — Nombres de archivo (remoto)" : "Translate — Nombres de archivo"} {goHome} />
 
       <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
-         <div class="flex w-full max-w-md flex-col gap-5">
+         <div class="flex w-full max-w-lg flex-col gap-5">
             <button class="self-start text-xs text-white/30 hover:text-white transition-colors cursor-pointer" onclick={target.change}>
                ← Cambiar modo (local/remoto)
             </button>
 
             <!-- Carpeta -->
-            <div class="flex flex-col gap-1.5">
-               <span class="text-xs text-white/40">Carpeta (se escanea recursivamente)</span>
+            <Field
+               label="Carpeta"
+               help="Se escanea con todas sus subcarpetas. Los nombres que ya están en inglés se detectan sin IA y no se tocan."
+            >
                <button
                   class="flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-left transition-all hover:border-white/20 cursor-pointer"
                   onclick={pickFolder}
                >
-                  <span>📁</span>
+                  <span aria-hidden="true">📁</span>
                   <span class="truncate text-white/60">{folder || "Sin seleccionar"}</span>
                </button>
-            </div>
+            </Field>
 
             {#if scanning}
                <div class="flex items-center gap-2 text-xs text-white/40">
@@ -629,6 +632,15 @@
                   No se encontraron archivos ni carpetas
                </div>
             {/if}
+
+            <TranslationSettings
+               {target}
+               {models}
+               storageKey="translate_filenames"
+               bind:settings
+               noModelsLabel={target.mode === "remote" ? "Sin modelos en el mediador" : "Sin modelos en /models"}
+               remoteNoModelsHint="Este mediador no tiene ningún .gguf copiado en translation_models/ todavía."
+            />
 
             <!-- Info publisher + Prompt + Glossary -->
             <div class="grid grid-cols-3 gap-2">
@@ -654,15 +666,6 @@
                   <span class="text-white/30 shrink-0 ml-2 truncate">{languageLabel(langConfig.selectedLanguage)}{glossaryDirty ? " ·" : ""}</span>
                </button>
             </div>
-
-            <TranslationSettings
-               {target}
-               {models}
-               storageKey="translate_filenames"
-               bind:settings
-               noModelsLabel={target.mode === "remote" ? "Sin modelos en el mediador" : "Sin modelos en /models"}
-               remoteNoModelsHint="Este mediador no tiene ningún .gguf copiado en translation_models/ todavía."
-            />
 
             <button
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"

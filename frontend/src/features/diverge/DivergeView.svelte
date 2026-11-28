@@ -4,6 +4,7 @@
    import { appConfig } from "@shared/state/config.svelte.js";
    import ProcessingView from "@shared/components/ProcessingView.svelte";
    import ViewHeader from "@shared/components/ViewHeader.svelte";
+   import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
    import { formatDuration } from "@shared/utils.js";
    import { useToolRun } from "@shared/state/useToolRun.svelte.js";
    import { persisted } from "@shared/state/persisted.svelte.js";
@@ -14,8 +15,8 @@
    let { goHome } = $props();
 
    const MEDIA_TYPES = [
-      { value: "audio", label: "🎵 Audio" },
-      { value: "video", label: "🎬 Video" },
+      { value: "audio", label: "Audio" },
+      { value: "video", label: "Video" },
    ];
 
    const job = useToolRun("run_diverge");
@@ -40,6 +41,11 @@
 
    // Solo una etiqueta de la interfaz; las rutas reales las decide el backend (plan.output_dir).
    const outputSubfolder = $derived(cfg.mediaType === "video" ? "videos" : "audios");
+
+   const segmentOptions = $derived([
+      { value: "chapters", label: hasChapters ? `Capítulos (${chapters.length})` : "Capítulos", disabled: !hasChapters },
+      { value: "interval", label: "Intervalo fijo" },
+   ]);
 
    // Opciones que se le envían al backend, o null si todavía no hay con qué planificar.
    // El backend deduce la carpeta de salida, el formato y los nombres; los capítulos
@@ -94,10 +100,8 @@
 
    // ── Carga ────────────────────────────────────────────────────────────────────
 
-   async function pickBaseFolder() {
-      const folder = await bridge.pick_folder();
-      if (!folder) return;
-      appConfig.setBaseFolder(folder);
+   // BaseFolderPicker ya guardó la carpeta; acá se busca el audio a dividir.
+   async function onBaseFolderPicked(folder) {
       if (!outputFolder) outputFolder = folder;
       await autoLoadAudio(folder);
    }
@@ -109,9 +113,11 @@
          autoHint = "⚠ No se encontró archivo de audio en ./audios";
          return;
       }
+      // Primero los capítulos y después el archivo: si el archivo apareciera antes, por un instante
+      // se vería "sin capítulos" (y se pediría un plan con el modo equivocado).
+      await loadChapters(info.path);
       fileInfo = info;
       autoHint = `✓ Auto-detectado: ${info.name}`;
-      await loadChapters(info.path);
    }
 
    async function loadChapters(path) {
@@ -127,15 +133,16 @@
       if (!paths.length) return;
 
       const info = await bridge.get_file_info(paths[0]);
-      fileInfo = { ...info, path: paths[0] };
-      autoHint = "";
 
+      // Igual que en autoLoadAudio: el archivo se muestra ya con sus capítulos resueltos.
       if (cfg.mediaType === "audio") {
          await loadChapters(paths[0]);
       } else {
          hasChapters = false;
          segmentMode = "interval";
       }
+      fileInfo = { ...info, path: paths[0] };
+      autoHint = "";
    }
 
    async function pickOutputFolder() {
@@ -168,27 +175,15 @@
       <ViewHeader title="Diverge" {goHome} />
 
       <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
-         <div class="flex w-full max-w-md flex-col gap-5">
+         <div class="flex w-full max-w-lg flex-col gap-5">
             <!-- Toggle Audio / Video -->
-            <Field label="Tipo">
-               <SegmentedControl label="Tipo" options={MEDIA_TYPES} bind:value={cfg.mediaType} onchange={resetForNewType} fill />
+            <Field label="Tipo" help="Audio busca el archivo en ./audios; con Video se elige a mano. Al cambiarlo se descarta el archivo.">
+               <SegmentedControl label="Tipo" size="sm" options={MEDIA_TYPES} bind:value={cfg.mediaType} onchange={resetForNewType} fill />
             </Field>
 
             <!-- Carpeta base (solo audio) -->
             {#if cfg.mediaType === "audio"}
-               <Field label="Carpeta base">
-                  <button
-                     class="flex items-center gap-2 rounded-lg border border-white/10
-                     bg-white/5 px-3 py-2 text-xs text-left transition-all
-                     hover:border-white/20"
-                     onclick={pickBaseFolder}
-                  >
-                     <span>📁</span>
-                     <span class="truncate text-white/60">
-                        {appConfig.baseFolder || "Sin seleccionar"}
-                     </span>
-                  </button>
-               </Field>
+               <BaseFolderPicker onPick={onBaseFolderPicked} />
             {/if}
 
             <!-- Archivo -->
@@ -200,16 +195,15 @@
                   </button>
                </div>
 
-               {#if autoHint}
-                  <span class="text-xs {autoHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}">
-                     {autoHint}
-                  </span>
-               {/if}
+               <!-- Línea del aviso reservada y caja de alto fijo: detectar el archivo no mueve nada. -->
+               <span class="min-h-4 truncate text-xs {autoHint.startsWith('⚠') ? 'text-yellow-400' : 'text-emerald-400'}">
+                  {autoHint}
+               </span>
 
                {#if fileInfo}
                   <div
-                     class="flex items-center justify-between rounded-lg
-                        border border-white/10 bg-white/5 px-3 py-2"
+                     class="flex h-10 items-center justify-between rounded-lg
+                        border border-white/10 bg-white/5 px-3"
                   >
                      <span class="truncate text-xs text-white/70">{fileInfo.name}</span>
                      <div class="flex shrink-0 items-center gap-3 ml-3 text-xs text-white/30">
@@ -219,8 +213,8 @@
                   </div>
                {:else}
                   <div
-                     class="rounded-lg border border-dashed border-white/10 p-4
-                        text-center text-xs text-white/20"
+                     class="flex h-10 items-center justify-center rounded-lg border border-dashed border-white/10
+                        px-3 text-center text-xs text-white/20"
                   >
                      {cfg.mediaType === "audio"
                         ? "Selecciona una carpeta base o elige manualmente"
@@ -229,72 +223,44 @@
                {/if}
             </div>
 
-            <!-- Modo de segmentación — horizontal -->
-            <Field label="Modo de segmentación">
-               <div class="flex gap-5">
-                  <label
-                     class="flex items-center gap-2
-                          {hasChapters ? 'cursor-pointer' : 'cursor-not-allowed opacity-40'}"
-                  >
-                     <input
-                        type="radio"
-                        name="segmentMode"
-                        value="chapters"
-                        bind:group={segmentMode}
-                        disabled={!hasChapters}
-                        class="accent-indigo-500"
-                     />
-                     <span class="text-xs text-white/70">
-                        Chapters
-                        {#if fileInfo && !hasChapters}
-                           <span class="text-white/25">(sin chapters)</span>
-                        {:else if hasChapters}
-                           <span class="text-white/25">({chapters.length})</span>
-                        {/if}
-                     </span>
-                  </label>
-
-                  <label class="flex items-center gap-2 cursor-pointer">
-                     <input
-                        type="radio"
-                        name="segmentMode"
-                        value="interval"
-                        bind:group={segmentMode}
-                        class="accent-indigo-500"
-                     />
-                     <span class="text-xs text-white/70">Intervalo fijo</span>
-                  </label>
-               </div>
-            </Field>
-
-            <!-- Intervalo — input pequeño -->
-            {#if segmentMode === "interval"}
-               <Field label="Intervalo (minutos)" for="interval">
-                  <div class="flex items-center gap-3">
-                     <input
-                        id="interval"
-                        type="number"
-                        bind:value={cfg.intervalMins}
-                        min="1"
-                        max="999"
-                        class="w-20 rounded-lg border border-white/10 bg-white/5 px-3 py-2
-                       text-sm text-white outline-none focus:border-indigo-500/50
-                       transition-colors text-center"
-                     />
-                     {#if plan}
-                        <span class="text-xs text-white/30">
-                           {plan.segments.length} segmentos
-                        </span>
-                     {/if}
-                  </div>
+            <!-- Modo de segmentación e intervalo -->
+            <div class="flex flex-col gap-4 border-t border-white/5 pt-4">
+               <Field
+                  label="Modo de segmentación"
+                  help="Capítulos corta en cada capítulo incrustado en el archivo; solo está disponible si el archivo los tiene. Intervalo fijo corta cada N minutos."
+               >
+                  <SegmentedControl label="Modo de segmentación" size="sm" fill options={segmentOptions} bind:value={segmentMode} />
+                  {#if fileInfo && !hasChapters}
+                     <span class="text-xs text-white/30">Este archivo no tiene capítulos: se divide por intervalo.</span>
+                  {/if}
                </Field>
-            {/if}
+
+               {#if segmentMode === "interval"}
+                  <Field label="Intervalo (minutos)" for="interval" help="Duración de cada parte. La última puede quedar más corta.">
+                     <div class="flex items-center gap-3">
+                        <input
+                           id="interval"
+                           type="number"
+                           bind:value={cfg.intervalMins}
+                           min="1"
+                           max="999"
+                           class="w-24 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-center text-sm text-white outline-none transition-colors focus:border-indigo-500/50"
+                        />
+                        {#if plan}
+                           <span class="text-xs text-white/30">
+                              {plan.segments.length} segmentos
+                           </span>
+                        {/if}
+                     </div>
+                  </Field>
+               {/if}
+            </div>
 
             <!-- Toggle subcarpeta audios/parts o videos/parts -->
             <SwitchField
                bind:checked={cfg.useSubfolder}
                label="Guardar en subcarpeta {outputSubfolder}/parts"
-               description={plan?.output_dir}
+               description={plan?.output_dir ?? "La ruta aparece al elegir un archivo"}
                size="sm"
                class="rounded-lg border border-white/10 bg-white/5 px-3 py-2.5"
             >
@@ -303,7 +269,7 @@
 
             <!-- Carpeta de salida (solo si se desactiva la subcarpeta automática) -->
             {#if !cfg.useSubfolder}
-               <Field label="Carpeta de salida">
+               <Field label="Carpeta de salida" help="Las partes se guardan directamente en esta carpeta.">
                   <button
                      class="flex items-center gap-2 rounded-lg border border-white/10
                      bg-white/5 px-3 py-2 text-xs text-left transition-all
