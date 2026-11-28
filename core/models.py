@@ -258,8 +258,18 @@ class AudioToVideoConfig:
     fps:              int   = 1
     crf:              int   = 23
     preset:           str   = "medium"
-    resolution:       str   = "1280x720"  # usado solo si no hay imagen
+    resolution:       str   = "1280x720"  # sin imagen o en slideshow: el tamaño del video
     copy_audio:       bool  = True
+    # Fondo "slideshow" (background_images no vacía): ver core/actions/slideshow.py
+    background_images:  list[Path] = field(default_factory=list)
+    slide_seconds:      float = 20.0
+    transition_seconds: float = 1.5
+    motion:             bool  = True
+    fit:                str   = "blur"
+
+    @property
+    def slideshow(self) -> bool:
+        return bool(self.background_images)
 
 
 def _whole_number(raw: dict, key: str, default: int) -> int:
@@ -321,6 +331,15 @@ class AudioToVideoOptions:
     file_paths        audios a convertir (mínimo 1); cada uno produce un video
     base_folder       carpeta base: los videos se escriben en <base_folder>/videos
     background_image  imagen de fondo; None = fondo negro con `resolution`
+    background_mode   "image" (imagen fija o negro, lo de siempre) | "slideshow"
+    background_images slideshow: las imágenes, en orden (mínimo 1); pasan con un fundido y un
+                      zoom/paneo sutil. El video sale de `resolution` a `fps` (mínimo 24)
+    slide_seconds     slideshow: segundos de cada imagen (SLIDESHOW_SECONDS_RANGE)
+    transition_seconds  slideshow: duración del fundido (SLIDESHOW_TRANSITION_RANGE, < la mitad
+                      de slide_seconds)
+    motion            slideshow: zoom y paneo lentos (False = imágenes quietas, solo el fundido)
+    fit               slideshow: "blur" (la imagen entera sobre un fondo difuminado de sí misma) o
+                      "crop" (recortada para llenar el cuadro)
     encoder           cpu | nvidia | amd | intel
     fps               uno de video_encoding.FPS_OPTIONS
     crf               calidad 0-51 (menor es mejor; es el cq/qp en nvidia/amd/intel)
@@ -340,6 +359,12 @@ class AudioToVideoOptions:
     preset: str | None = None
     resolution: str = "1280x720"
     copy_audio: bool = True
+    background_mode: str = "image"
+    background_images: list[str] | None = None
+    slide_seconds: float = 20.0
+    transition_seconds: float = 1.5
+    motion: bool = True
+    fit: str = "blur"
     durations: list[float | None] | None = None
     job_id: str | None = None
 
@@ -415,10 +440,13 @@ class AudioToVideoOptions:
         if raw.get("job_id") is not None and job_id_from(raw) is None:
             raise ValueError("La opción «job_id» no es válida.")
 
+        slideshow = _parse_slideshow(raw, fps)
+
         return cls(
             file_paths=list(paths),
             base_folder=_require_text(raw, "base_folder"),
             background_image=_optional_text(raw, "background_image"),
+            **slideshow,
             encoder=encoder,
             fps=fps,
             crf=crf,
@@ -440,8 +468,202 @@ class AudioToVideoOptions:
             preset=self.preset or video_encoding.DEFAULT_PRESETS[self.encoder],
             resolution=self.resolution,
             copy_audio=self.copy_audio,
+            background_images=[Path(p) for p in (self.background_images or [])] if self.background_mode == "slideshow" else [],
+            slide_seconds=self.slide_seconds,
+            transition_seconds=self.transition_seconds,
+            motion=self.motion,
+            fit=self.fit,
         )
 
+
+def _seconds(raw: dict, key: str, default: float, bounds: tuple[float, float]) -> float:
+    value = raw.get(key, default)
+    low, high = bounds
+    if not _is_number(value) or not low <= value <= high:
+        raise ValueError(f"La opción «{key}» debe ser un número entre {low:g} y {high:g}.")
+    return float(value)
+
+
+def _parse_slideshow(raw: dict, fps: int) -> dict:
+    """Las opciones del fondo slideshow de Audio→Video (ver AudioToVideoOptions)."""
+    mode = raw.get("background_mode", "image")
+    if mode not in ("image", "slideshow"):
+        raise ValueError("La opción «background_mode» debe ser «image» o «slideshow».")
+
+    images = raw.get("background_images")
+    if images is not None and (
+        not isinstance(images, list) or not all(isinstance(p, str) and p.strip() for p in images)
+    ):
+        raise ValueError("La opción «background_images» debe ser una lista de rutas.")
+
+    slide = _seconds(raw, "slide_seconds", 20.0, video_encoding.SLIDESHOW_SECONDS_RANGE)
+    transition = _seconds(raw, "transition_seconds", 1.5, video_encoding.SLIDESHOW_TRANSITION_RANGE)
+    motion = raw.get("motion", True)
+    if not isinstance(motion, bool):
+        raise ValueError("La opción «motion» debe ser verdadero o falso.")
+    fit = raw.get("fit", "blur")
+    if fit not in video_encoding.SLIDESHOW_FITS:
+        raise ValueError("La opción «fit» debe ser una de: " + ", ".join(video_encoding.SLIDESHOW_FITS) + ".")
+
+    if mode == "slideshow":
+        if not images:
+            raise ValueError("El slideshow necesita al menos una imagen.")
+        if raw.get("background_image") is not None:
+            raise ValueError("En modo slideshow las imágenes van en «background_images», no en «background_image».")
+        if fps < video_encoding.SLIDESHOW_MIN_FPS:
+            raise ValueError(
+                f"El slideshow necesita al menos {video_encoding.SLIDESHOW_MIN_FPS} fps para que el movimiento se vea suave."
+            )
+        if transition * 2 >= slide:
+            raise ValueError("El fundido debe durar menos de la mitad de lo que dura cada imagen.")
+
+    return {
+        "background_mode": mode,
+        "background_images": list(images) if images else None,
+        "slide_seconds": slide,
+        "transition_seconds": transition,
+        "motion": motion,
+        "fit": fit,
+    }
+
+
+# ── Optimizar imagen ──────────────────────────────────────────────────────────
+
+OPTIMIZE_IMAGE_KB_RANGE = (20, 10240)
+OPTIMIZE_IMAGE_DEFAULT_KB = 200
+
+
+@dataclass
+class OptimizeImageOptions:
+    """
+    Opciones de api.run_optimize_image / api.plan_optimize_image (claves snake_case).
+
+    file_paths  imágenes a optimizar (mínimo 1); cada una da '<nombre>_opt.jpg' junto al original,
+                o se usa tal cual si ya pesa `max_kb` o menos
+    max_kb      peso máximo deseado, en kb (OPTIMIZE_IMAGE_KB_RANGE); por defecto 200, el mismo
+                límite que usa Audio→Video al detectar la imagen de fondo
+    job_id      lo genera el frontend (ver core/jobs.py)
+    """
+
+    file_paths: list[str]
+    max_kb: int = OPTIMIZE_IMAGE_DEFAULT_KB
+    job_id: str | None = None
+
+    _REQUIRED = ("file_paths",)
+
+    @classmethod
+    def from_dict(cls, raw) -> "OptimizeImageOptions":
+        _check_option_keys(cls, raw)
+
+        paths = raw["file_paths"]
+        if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
+            raise ValueError("La opción «file_paths» debe ser una lista de rutas.")
+        if not paths:
+            raise ValueError("Selecciona al menos una imagen.")
+
+        low, high = OPTIMIZE_IMAGE_KB_RANGE
+        max_kb = _whole_number(raw, "max_kb", OPTIMIZE_IMAGE_DEFAULT_KB)
+        if not low <= max_kb <= high:
+            raise ValueError(f"La opción «max_kb» debe estar entre {low} y {high}.")
+
+        _check_job_id(raw)
+        return cls(file_paths=list(paths), max_kb=max_kb, job_id=job_id_from(raw))
+
+    @property
+    def max_bytes(self) -> int:
+        return self.max_kb * 1024
+
+
+# ── Incrustar subtítulos ──────────────────────────────────────────────────────
+
+EMBED_SUBTITLE_LANGUAGES = {
+    "eng": "Inglés", "spa": "Español", "jpn": "Japonés", "chi": "Chino", "kor": "Coreano",
+    "por": "Portugués", "fre": "Francés", "ger": "Alemán", "ita": "Italiano", "rus": "Ruso",
+}
+EMBED_SUBTITLES_DEFAULT_SUBFOLDER = "subtitled"
+_SIMPLE_DRIVE = re.compile(r"^[A-Za-z]:")
+
+
+def _simple_subfolder(raw, key: str, default: str) -> str:
+    """Un solo nombre de carpeta (sin separadores ni rutas); vacío = `default`."""
+    if raw is not None and not isinstance(raw, str):
+        raise ValueError(f"La opción «{key}» debe ser un texto.")
+    text = (raw or "").strip()
+    if not text:
+        return default
+    if "/" in text or "\\" in text or _SIMPLE_DRIVE.match(text) or text in (".", ".."):
+        raise ValueError(f"La opción «{key}» debe ser un solo nombre de carpeta, sin rutas.")
+    clean = sanitize_name(text).rstrip(". ")
+    if not clean:
+        raise ValueError(f"La subcarpeta «{text}» no es un nombre válido.")
+    return clean
+
+
+@dataclass
+class EmbedSubtitlesOptions:
+    """
+    Opciones de api.run_embed_subtitles / api.plan_embed_subtitles (claves snake_case).
+
+    base_folder       carpeta base: los videos se escriben en <base_folder>/videos/<output_subfolder>
+    pairs             [{"video": ruta, "subtitle": ruta}, ...] (mínimo 1): a cada video se le agrega
+                      su subtítulo como pista soft (sin recodificar)
+    language          código ISO 639-2 de la pista (EMBED_SUBTITLE_LANGUAGES); por defecto "eng"
+    output_subfolder  un nombre de carpeta dentro de ./videos; vacío = "subtitled"
+    durations         duración conocida de cada video (None/0 = se lee con ffprobe)
+    job_id            lo genera el frontend (ver core/jobs.py)
+    """
+
+    base_folder: str
+    pairs: list[dict]
+    language: str = "eng"
+    output_subfolder: str = EMBED_SUBTITLES_DEFAULT_SUBFOLDER
+    durations: list[float | None] | None = None
+    job_id: str | None = None
+
+    _REQUIRED = ("base_folder", "pairs")
+
+    @classmethod
+    def from_dict(cls, raw) -> "EmbedSubtitlesOptions":
+        _check_option_keys(cls, raw)
+
+        pairs = raw["pairs"]
+        if not isinstance(pairs, list) or not all(
+            isinstance(p, dict)
+            and set(p) == {"video", "subtitle"}
+            and all(isinstance(p[k], str) and p[k].strip() for k in ("video", "subtitle"))
+            for p in pairs
+        ):
+            raise ValueError("La opción «pairs» debe ser una lista de {video, subtitle} con rutas.")
+        if not pairs:
+            raise ValueError("Selecciona al menos un video con su subtítulo.")
+
+        language = raw.get("language", "eng")
+        if language not in EMBED_SUBTITLE_LANGUAGES:
+            raise ValueError(
+                "La opción «language» debe ser una de: " + ", ".join(EMBED_SUBTITLE_LANGUAGES) + "."
+            )
+
+        durations = raw.get("durations")
+        if durations is not None and (
+            not isinstance(durations, list)
+            or len(durations) != len(pairs)
+            or not all(d is None or (_is_number(d) and d >= 0) for d in durations)
+        ):
+            raise ValueError(
+                "La opción «durations» debe ser una lista con un número (o null) por cada video."
+            )
+
+        _check_job_id(raw)
+        return cls(
+            base_folder=_require_text(raw, "base_folder"),
+            pairs=[{"video": p["video"], "subtitle": p["subtitle"]} for p in pairs],
+            language=language,
+            output_subfolder=_simple_subfolder(
+                raw.get("output_subfolder"), "output_subfolder", EMBED_SUBTITLES_DEFAULT_SUBFOLDER
+            ),
+            durations=durations,
+            job_id=job_id_from(raw),
+        )
 
 
 @dataclass

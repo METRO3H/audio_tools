@@ -3,6 +3,7 @@ import { tick } from "svelte";
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import TranslationSettings from "@shared/components/TranslationSettings.svelte";
 import { useExecutionTarget } from "@shared/state/useExecutionTarget.svelte.js";
+import { makeStore } from "./stateStore.svelte.js";
 
 const flush = async () => {
    await tick();
@@ -139,5 +140,32 @@ describe("TranslationSettings: local y remoto no se pisan", () => {
       mount({ target, models: target.remote.models });
       await flush();
       expect(screen.getByLabelText("GPU layers").value).toBe("0"); // default de remoto, no el 99 de local
+   });
+});
+
+describe("TranslationSettings: con un store externo (pasos del Pipeline)", () => {
+   it("edita el objeto recibido y no escribe nada en localStorage", async () => {
+      const store = makeStore({ selectedModel: "b.gguf", nGpuLayers: 7, nCtx: 2048, temperature: 0.5 });
+      const target = makeTarget();
+      target.selectLocal();
+      mount({ target, store, storageKey: undefined });
+      await flush();
+
+      expect(screen.getByLabelText("Modelo").value).toBe("b.gguf");
+      expect(screen.getByLabelText("GPU layers").value).toBe("7");
+
+      await fireEvent.input(screen.getByLabelText("GPU layers"), { target: { value: "12" } });
+      await flush();
+      expect(store.nGpuLayers).toBe(12);
+      expect(localStorage.length).toBe(0);
+   });
+
+   it("un modelo que ya no existe cae al primero de la lista, también en el store", async () => {
+      const store = makeStore({ selectedModel: "viejo.gguf", nGpuLayers: 0, nCtx: 4096, temperature: 0.3 });
+      const target = makeTarget();
+      target.selectLocal();
+      mount({ target, store, storageKey: undefined });
+      await flush();
+      expect(store.selectedModel).toBe("a.gguf");
    });
 });

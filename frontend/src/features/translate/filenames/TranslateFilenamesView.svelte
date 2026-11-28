@@ -220,6 +220,28 @@
       applyResult = await bridge.apply_filename_renames(renames);
    }
 
+   // ── Reintentar los que fallaron ──────────────────────────────────────────────
+   // Cada error trae la ruta (que sigue valiendo: lo de adentro ya se renombró) y el nombre nuevo.
+   // Un nombre inválido no trae `new_name`: reintentarlo daría lo mismo.
+
+   let retrying = $state(false);
+   const retryable = $derived((applyResult?.errors ?? []).filter((e) => e.new_name));
+
+   async function retryFailed() {
+      if (!retryable.length || retrying) return;
+      retrying = true;
+      try {
+         const result = await bridge.apply_filename_renames(retryable.map((e) => [e.path, e.new_name]));
+         const notRetried = applyResult.errors.filter((e) => !e.new_name);
+         applyResult = {
+            renamed: [...applyResult.renamed, ...result.renamed],
+            errors: [...notRetried, ...result.errors],
+         };
+      } finally {
+         retrying = false;
+      }
+   }
+
    async function rescan() {
       backToForm();
       scanning = true;
@@ -383,7 +405,16 @@
                   {/if}
                </div>
 
-               <div class="flex justify-end shrink-0 border-t border-white/5 pt-4">
+               <div class="flex justify-end gap-2 shrink-0 border-t border-white/5 pt-4">
+                  {#if retryable.length}
+                     <button
+                        class="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-xs text-white/70 hover:text-white transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-50"
+                        onclick={retryFailed}
+                        disabled={retrying}
+                     >
+                        {retrying ? "Reintentando..." : `Reintentar fallidos (${retryable.length})`}
+                     </button>
+                  {/if}
                   <button class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 transition-colors cursor-pointer" onclick={rescan}>
                      Volver
                   </button>
@@ -519,18 +550,19 @@
                </button>
             </Field>
 
+            <!-- Una caja de alto fijo para los cuatro estados: escanear o terminar no mueve nada. -->
             {#if scanning}
-               <div class="flex items-center gap-2 text-xs text-white/40">
+               <div class="flex h-10 items-center gap-2 rounded-lg border border-white/10 px-3 text-xs text-white/40">
                   <Spinner size={12} duration="1.5s" /> Escaneando...
                </div>
             {:else if scannedFiles.length}
-               <div class="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/60">
+               <div class="flex h-10 items-center gap-1 truncate rounded-lg border border-white/10 bg-white/5 px-3 text-xs text-white/60">
                   {scannedFiles.length} elementos encontrados — {needsCount} necesitan traducción
                   <span class="text-white/25">(detectado sin IA)</span>
                </div>
-            {:else if folder}
-               <div class="rounded-lg border border-dashed border-white/10 p-4 text-center text-xs text-white/20">
-                  No se encontraron archivos ni carpetas
+            {:else}
+               <div class="flex h-10 items-center justify-center rounded-lg border border-dashed border-white/10 px-3 text-xs text-white/20">
+                  {folder ? "No se encontraron archivos ni carpetas" : "Elige una carpeta para escanearla"}
                </div>
             {/if}
 

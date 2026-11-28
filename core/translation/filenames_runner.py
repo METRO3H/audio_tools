@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 import threading
 from pathlib import Path
 from typing import Callable
@@ -112,6 +113,7 @@ class FilenameTranslateRunner(BaseTranslationRunner):
         if raw_publisher_info.strip():
             phase("Generando work info...")
             log("Generando work info del publisher (filenames)...")
+            self._manager.set_progress({"label": "work info"})
             work_info = self._manager.generate_text(
                 prompts.get_shared_prompt("work_info_extraction"),
                 raw_publisher_info.strip(),
@@ -135,6 +137,7 @@ class FilenameTranslateRunner(BaseTranslationRunner):
             f["name"] if f["is_dir"] else Path(f["name"]).stem
             for f in to_translate
         ]
+        self._manager.set_progress({"label": f"{len(names_to_translate)} nombres de archivo"})
         translated_names = self._manager.translate_texts(
             names_to_translate, system_prompt, temperature=temp,
             on_stream=(lambda tokens, text: on_translate_stream(text)) if on_translate_stream else None,
@@ -192,11 +195,60 @@ class FilenameTranslateRunner(BaseTranslationRunner):
                     new_path = target
                 else:
                     new_path = self._unique_path(target)
-                old_path.rename(new_path)
+                self._rename_with_retry(old_path, new_path)
                 renamed.append({"old": str(old_path), "new": str(new_path)})
             except Exception as exc:
-                errors.append({"path": str(old_path), "error": str(exc)})
+                # `new_name` viaja con el error: con él el frontend puede reintentar solo los fallidos
+                # (la ruta vieja sigue valiendo, porque lo de adentro ya se renombró antes).
+                errors.append({
+                    "path": str(old_path),
+                    "new_name": new_name,
+                    "error": self._describe_rename_error(exc, old_path),
+                    "in_use": self._in_use(exc),
+                })
         return {"renamed": renamed, "errors": errors}
+
+    # ── Renombrar con reintento ──────────────────────────────────────────
+
+    # Un bloqueo momentáneo (el indexador de Windows, el antivirus, las miniaturas del Explorador)
+    # suele soltarse en menos de un segundo: se reintenta antes de dar el renombre por fallido.
+    RENAME_ATTEMPTS = 3
+    RENAME_RETRY_DELAY = 0.5
+    _sleep = staticmethod(time.sleep)
+
+    @staticmethod
+    def _in_use(exc: BaseException) -> bool:
+        """¿Windows rechazó el renombre porque algo tiene abierto el archivo o la carpeta?"""
+        # 5 = acceso denegado (carpeta abierta en el Explorador o con algo abierto adentro),
+        # 32 = el archivo lo está usando otro proceso.
+        return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32)
+
+    def _rename_with_retry(self, old_path: Path, new_path: Path) -> None:
+        for attempt in range(1, self.RENAME_ATTEMPTS + 1):
+            try:
+                old_path.rename(new_path)
+                return
+            except OSError as exc:
+                if attempt == self.RENAME_ATTEMPTS or not self._in_use(exc):
+                    raise
+                self._sleep(self.RENAME_RETRY_DELAY)
+
+    @classmethod
+    def _describe_rename_error(cls, exc: BaseException, path: Path) -> str:
+        if cls._in_use(exc):
+            if path.is_dir():
+                return (
+                    f"Windows no dejó renombrar la carpeta «{path.name}»: está en uso. ¿Está abierta en el "
+                    "Explorador, o hay un archivo de adentro abierto en otro programa? Ciérrala y pulsa "
+                    "«Reintentar fallidos»."
+                )
+            return (
+                f"Windows no dejó renombrar «{path.name}»: otro programa lo tiene abierto. Ciérralo y pulsa "
+                "«Reintentar fallidos»."
+            )
+        if isinstance(exc, FileNotFoundError):
+            return f"Ya no existe «{path.name}» (¿se movió o se renombró por fuera?)."
+        return str(exc)
 
     # ── Helpers ──────────────────────────────────────────────────────────
 

@@ -496,12 +496,74 @@ describe("TranscribeView: campos (Field / SegmentedControl)", () => {
       expect(savedConfig().device).toBe("cpu");
    });
 
-   it("cada campo tiene su ayuda (7) y su etiqueta asociada al control", async () => {
+   it("cada campo tiene su ayuda (8, con «Omitir los ya transcritos») y su etiqueta asociada al control", async () => {
       await mount();
-      expect(screen.getAllByRole("button", { name: "?" }).length).toBe(7);
+      expect(screen.getAllByRole("button", { name: "?" }).length).toBe(8);
       for (const label of ["Modelo", "Idioma", "Compute type", "Beam size", "Formato de salida", "Subcarpeta de salida"]) {
          expect(screen.getByLabelText(label)).toBeTruthy();
       }
    });
 });
 
+
+describe("TranscribeView: omitir los ya transcritos (retomar un lote cortado)", () => {
+   const withExisting = (indices) =>
+      bridge.plan_transcribe.mockImplementation(async (o) => {
+         const plan = planFor(o);
+         for (const i of indices) if (plan.files[i]) plan.files[i].exists = true;
+         return plan;
+      });
+   const skipSwitch = () => screen.getByRole("switch", { name: "Omitir los ya transcritos" });
+
+   it("en remoto viene activado: solo se manda lo que falta, con sus duraciones", async () => {
+      withExisting([0]);
+      await mount({ mode: "remote" });
+      await pickFiles();
+      await settle();
+      expect(skipSwitch().getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByText(/se omitirán: a\.srt/)).toBeTruthy();
+      await fireEvent.click(runButton());
+      await flush();
+      const options = bridge.run_transcribe.mock.calls[0][0];
+      expect(options.file_paths).toEqual([PATHS[1]]);
+      expect(options.durations).toEqual([120]);
+   });
+
+   it("en local viene apagado: se transcribe todo, como siempre", async () => {
+      withExisting([0]);
+      await mount();
+      await pickFiles();
+      await settle();
+      expect(skipSwitch().getAttribute("aria-checked")).toBe("false");
+      await fireEvent.click(runButton());
+      await flush();
+      expect(bridge.run_transcribe.mock.calls[0][0].file_paths).toEqual(PATHS);
+   });
+
+   it("si todo ya está hecho, avisa y no deja ejecutar", async () => {
+      withExisting([0, 1]);
+      await mount({ mode: "remote" });
+      await pickFiles();
+      await settle();
+      expect(screen.getByText(/ya tienen su transcripción/)).toBeTruthy();
+      expect(runButton().disabled).toBe(true);
+   });
+
+   it("la elección se recuerda (por modo)", async () => {
+      await mount();
+      await fireEvent.click(skipSwitch());
+      await flush();
+      expect(JSON.parse(localStorage.getItem("transcribe_resume"))).toEqual({ skipExistingRemote: true, skipExistingLocal: true });
+   });
+
+   it("la pantalla de proceso muestra solo los archivos de esta corrida", async () => {
+      withExisting([0]);
+      await mount({ mode: "remote" });
+      await pickFiles();
+      await settle();
+      await fireEvent.click(runButton());
+      await flush();
+      expect(screen.queryByText("a.mp3")).toBeNull();
+      expect(screen.getAllByText("b.mp3").length).toBeGreaterThan(0);
+   });
+});

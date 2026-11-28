@@ -230,13 +230,14 @@
                   help="Capítulos corta en cada capítulo incrustado en el archivo; solo está disponible si el archivo los tiene. Intervalo fijo corta cada N minutos."
                >
                   <SegmentedControl label="Modo de segmentación" size="sm" fill options={segmentOptions} bind:value={segmentMode} />
-                  {#if fileInfo && !hasChapters}
-                     <span class="text-xs text-white/30">Este archivo no tiene capítulos: se divide por intervalo.</span>
-                  {/if}
+                  <!-- Línea reservada: el aviso aparece al cargar el archivo sin empujar lo de abajo. -->
+                  <span class="min-h-4 text-xs text-white/30">
+                     {fileInfo && !hasChapters ? "Este archivo no tiene capítulos: se divide por intervalo." : ""}
+                  </span>
                </Field>
 
-               {#if segmentMode === "interval"}
-                  <Field label="Intervalo (minutos)" for="interval" help="Duración de cada parte. La última puede quedar más corta.">
+               <!-- Siempre presente (deshabilitado con capítulos): que aparezca al cargar el archivo movía todo. -->
+               <Field label="Intervalo (minutos)" for="interval" help="Duración de cada parte. La última puede quedar más corta. No aplica al dividir por capítulos.">
                      <div class="flex items-center gap-3">
                         <input
                            id="interval"
@@ -244,7 +245,8 @@
                            bind:value={cfg.intervalMins}
                            min="1"
                            max="999"
-                           class="w-24 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-center text-sm text-white outline-none transition-colors focus:border-indigo-500/50"
+                           disabled={segmentMode !== "interval"}
+                           class="w-24 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-center text-sm text-white outline-none transition-colors focus:border-indigo-500/50 disabled:opacity-30"
                         />
                         {#if plan}
                            <span class="text-xs text-white/30">
@@ -253,7 +255,6 @@
                         {/if}
                      </div>
                   </Field>
-               {/if}
             </div>
 
             <!-- Toggle subcarpeta audios/parts o videos/parts -->
@@ -284,10 +285,6 @@
                </Field>
             {/if}
 
-            {#if planError}
-               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
-            {/if}
-
             <!-- Botón -->
             <button
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium
@@ -298,6 +295,11 @@
             >
                Ejecutar diverge
             </button>
+
+            <!-- Lo que llega con el plan va DEBAJO del botón: así, al aparecer, no mueve nada de arriba. -->
+            {#if planError}
+               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
+            {/if}
          </div>
       </main>
    </div>

@@ -49,6 +49,17 @@ class MediatorRejectedError(MediatorError):
     disponible, etc.) — 422 o 409 por motivos distintos a "ocupado"."""
 
 
+class MediatorConnectionLost(MediatorError):
+    """Se cortó la conexión con el mediador (red, mediador reiniciado...). A diferencia de un
+    error que REPORTA el mediador (modelo que no carga, falla de generación), este sí vale la pena
+    reintentarlo: es lo que distingue "reconectar" de "fallar"."""
+
+
+class MediatorJobGone(MediatorError):
+    """El mediador ya no tiene el job (terminó, venció su ventana de gracia o se reinició): no hay
+    a qué reconectarse."""
+
+
 @dataclass
 class DiscoveredMediator:
     host: str
@@ -120,6 +131,40 @@ class MediatorClient:
         if not _is_ws_path(ws_path):
             raise MediatorError(f"El mediador devolvió una respuesta no válida (ws_path {ws_path!r}).")
         return f"ws://{self.host}:{self.port}{ws_path}"
+
+    def _connect(self, ws_path, query: str = "") -> None:
+        """Abre el WS. Un handshake rechazado (4404 → 403) es "el job ya no existe"; cualquier otro
+        fallo de red, una conexión perdida (reintentable)."""
+        url = self._ws_url(ws_path) + query
+        try:
+            self._ws = ws_lib.create_connection(url, timeout=self._ws_timeout)
+        except ws_lib.WebSocketBadStatusException as exc:
+            raise MediatorJobGone("El mediador ya no tiene ese trabajo (terminó o venció).") from exc
+        except (OSError, ws_lib.WebSocketException) as exc:
+            raise MediatorConnectionLost(f"No se pudo conectar con el mediador: {exc}") from exc
+
+    def _recv(self, closed_message: str) -> dict:
+        try:
+            raw = self._ws.recv()
+        except (OSError, ws_lib.WebSocketException) as exc:
+            raise MediatorConnectionLost(f"{closed_message} ({exc})") from exc
+        if not raw:
+            raise MediatorConnectionLost(closed_message)
+        return json.loads(raw)
+
+    def _send(self, payload: dict) -> None:
+        try:
+            self._ws.send(json.dumps(payload))
+        except (OSError, ws_lib.WebSocketException) as exc:
+            raise MediatorConnectionLost(f"Se cortó la conexión con el mediador ({exc}).") from exc
+
+    def _drop_ws(self) -> None:
+        if self._ws is not None:
+            try:
+                self._ws.close()
+            except Exception:
+                pass
+        self._ws = None
 
     # ── HTTP — transcripción ─────────────────────────────────────────
 
@@ -199,6 +244,29 @@ class MediatorClient:
         r.raise_for_status()
         return r.json()
 
+    def reuse_file(self, job_id: str, sha256: str, filename: str, duration: float) -> dict | None:
+        """POST /jobs/{job_id}/files/reuse — pide al mediador que use un audio que ya tiene en su
+        caché (de un intento anterior que falló) en vez de subirlo otra vez. Devuelve lo mismo que
+        upload_file, o None si no lo tiene (o si el mediador es de una versión sin caché)."""
+        r = requests.post(
+            f"{self.base_url}/jobs/{job_id}/files/reuse",
+            json={"sha256": sha256, "filename": filename, "duration": duration},
+            timeout=self._http_timeout,
+        )
+        if r.status_code in (404, 405):
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_job(self, job_id: str) -> None:
+        """DELETE /jobs/{job_id} — suelta ESE job (no cualquiera, a diferencia de release_model):
+        el mediador libera el modelo y guarda en caché los audios ya subidos. Best-effort: nunca
+        lanza, porque se usa al cancelar o tras un fallo."""
+        try:
+            requests.delete(f"{self.base_url}/jobs/{job_id}", timeout=self._http_timeout)
+        except Exception:
+            pass
+
     def release_model(self) -> dict:
         """DELETE /model — liberación forzada, sin importar el estado
         ni el tipo de trabajo (transcripción o traducción)."""
@@ -208,31 +276,44 @@ class MediatorClient:
 
     # ── WebSocket — transcripción ────────────────────────────────────
 
-    def listen(self, ws_path: str, on_message: Callable[[dict], None]) -> None:
+    def listen(
+        self, ws_path: str, on_message: Callable[[dict], None], have: list[int] | None = None,
+    ) -> None:
         """
         Se conecta al WS del job y llama a ``on_message(dict)`` por
         cada mensaje recibido, hasta que llegue un ``{"type": "done"}``
-        o se cierre la conexión. Guarda la conexión activa para que
+        o se corte la conexión: MediatorConnectionLost si se cortó (el
+        job puede seguir vivo en el mediador; volver a llamar a listen()
+        lo retoma) o MediatorJobGone si ya no existe. Guarda la conexión activa para que
         ``request_cancel()`` pueda usarla mientras esto está corriendo
         (normalmente desde otro thread).
+
+        have: al RECONECTARSE, los file_index cuyo resultado ya se tiene (lista, aunque esté
+        vacía): el mediador reenvía los que falten. None = primera conexión.
+
+        Al recibir el "done" se le confirma al mediador ({"type": "ack"}): hasta entonces
+        guarda el job, por si hay que volver a buscarlo. Si on_message lanza con el "done"
+        (p. ej. porque faltan resultados), NO se confirma: el job sigue ahí para reconectar.
         """
-        url = self._ws_url(ws_path)
-        self._ws = ws_lib.create_connection(url, timeout=self._ws_timeout)
+        query = "" if have is None else "?have=" + ",".join(str(int(i)) for i in sorted(have))
+        self._connect(ws_path, query)
         try:
             while True:
-                raw = self._ws.recv()
-                if not raw:
-                    break
-                message = json.loads(raw)
-                on_message(message)
+                message = self._recv("El mediador cerró la conexión antes de terminar el trabajo.")
+                on_message(message)  # si lanza (p. ej. faltan resultados), no se confirma
                 if message.get("type") == "done":
+                    self.ack_done()
                     break
         finally:
+            self._drop_ws()
+
+    def ack_done(self) -> None:
+        """Confirma que se recibió todo (ver listen). Best-effort, sobre la conexión activa."""
+        if self._ws is not None:
             try:
-                self._ws.close()
+                self._ws.send(json.dumps({"type": "ack"}))
             except Exception:
                 pass
-            self._ws = None
 
     def request_cancel(self) -> None:
         """Manda {"type": "cancel"} por el WS activo, si hay uno. Solo
@@ -289,13 +370,9 @@ class MediatorClient:
         Lanza MediatorError si la carga falló o si el WS se cerró
         antes de estar listo.
         """
-        url = self._ws_url(ws_path)
-        self._ws = ws_lib.create_connection(url, timeout=self._ws_timeout)
+        self._connect(ws_path)
         while True:
-            raw = self._ws.recv()
-            if not raw:
-                raise MediatorError("El mediador cerró la conexión mientras cargaba el modelo.")
-            message = json.loads(raw)
+            message = self._recv("El mediador cerró la conexión mientras cargaba el modelo.")
             mtype = message.get("type")
             if mtype == "ready":
                 return message.get("vram")
@@ -306,6 +383,7 @@ class MediatorClient:
 
     def generate(
         self, system_prompt: str, user_message: str, temperature: float,
+        progress: dict | None = None,
     ) -> Iterator[dict]:
         """
         Manda {"type": "generate", ...} por la sesión ya abierta con
@@ -320,22 +398,29 @@ class MediatorClient:
         la cola de traducción, y nunca hay dos generate() en vuelo al
         mismo tiempo sobre la misma sesión (ModelManager lo serializa
         con su lock, igual que hace con el modelo local).
+
+        progress: opcional, qué se está traduciendo ({"label", "file", "files", "block",
+        "blocks"}) — solo para la barra de progreso de la terminal del mediador; un mediador
+        viejo lo ignora.
+
+        Un corte de conexión sale como MediatorConnectionLost (reintentable); un error que
+        reporta el mediador, como MediatorError.
         """
         if self._ws is None:
             raise MediatorError("No hay una sesión de traducción abierta con el mediador.")
 
-        self._ws.send(json.dumps({
+        payload = {
             "type": "generate",
             "system_prompt": system_prompt,
             "user_message": user_message,
             "temperature": temperature,
-        }))
+        }
+        if progress:
+            payload["progress"] = progress
+        self._send(payload)
 
         while True:
-            raw = self._ws.recv()
-            if not raw:
-                raise MediatorError("El mediador cerró la conexión durante la generación.")
-            message = json.loads(raw)
+            message = self._recv("El mediador cerró la conexión durante la generación.")
             mtype = message.get("type")
             if mtype == "delta":
                 yield {"choices": [{"delta": {"content": message["text"]}}]}

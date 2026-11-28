@@ -10,6 +10,7 @@ from typing import Callable
 import config
 from core.translation.base_runner import BaseTranslationRunner
 from core.translation.model_manager import TranslationBackend
+from core.translation import checkpoint
 from core.translation import prompts
 from core.translation import stats_db
 from core.translation.prompts import build_system_prompt
@@ -210,9 +211,28 @@ class TranslateRunner(BaseTranslationRunner):
                     file_line_counts.append(0)
             lines_total_global = sum(file_line_counts)
 
+            # 0.6 — ¿Hay un intento anterior de esta misma cola a medio hacer? Su work_info y su
+            # título se reutilizan: con eso el system prompt sale idéntico y cada archivo puede
+            # retomar en el bloque donde quedó (ver core/translation/checkpoint.py).
+            q_key = checkpoint.queue_key(base_prompt, glossary, raw_title, raw_publisher_info, model)
+            previous = next(
+                (cp for cp in (checkpoint.load(checkpoint.path_for(out)) for _, out in files)
+                 if cp is not None and cp.queue_key == q_key),
+                None,
+            )
+            if previous is not None:
+                log("Hay una traducción a medias de esta cola: se reanuda donde quedó.")
+
             # 1 — Work info
             work_info = ""
-            if raw_publisher_info.strip():
+            if previous is not None and raw_publisher_info.strip():
+                work_info = previous.work_info
+                log(f"Work info (del intento anterior):\n{work_info}")
+                if on_work_info:
+                    on_work_info(work_info)
+                step("work_info", "done")
+            elif raw_publisher_info.strip():
+                self._manager.set_progress({"label": "work info"})
                 step("work_info", "active")
                 phase("Generando work info...")
                 log("Generando work info del publisher...")
@@ -236,7 +256,14 @@ class TranslateRunner(BaseTranslationRunner):
 
             # 2 — Titulo
             title = ""
-            if raw_title.strip():
+            if previous is not None and raw_title.strip():
+                title = previous.title
+                log(f"Titulo (del intento anterior): {title}")
+                if on_title:
+                    on_title(title)
+                step("title", "done")
+            elif raw_title.strip():
+                self._manager.set_progress({"label": "título"})
                 step("title", "active")
                 phase("Traduciendo titulo...")
                 log("Traduciendo titulo...")
@@ -306,6 +333,11 @@ class TranslateRunner(BaseTranslationRunner):
 
                 try:
                     entries = parse_srt(input_srt)
+                    cp_path = checkpoint.path_for(output_srt)
+                    f_key = checkpoint.file_key(
+                        system_prompt, model, source_language, config.TRANSLATION_BLOCK_SIZE,
+                        Path(input_srt).read_text(encoding="utf-8", errors="replace"),
+                    )
                     payload = [{"id": e.index, "text": "\n".join(e.lines)} for e in entries]
                     blocks = [
                         payload[i:i + config.TRANSLATION_BLOCK_SIZE]
@@ -320,11 +352,36 @@ class TranslateRunner(BaseTranslationRunner):
                     lines_done_in_file_base = 0
                     block_history_text = ""
                     block_history_input = ""
+                    start_block = 0
+
+                    saved = checkpoint.load(cp_path)
+                    if saved is not None and saved.file_key == f_key and saved.blocks_done <= n_blocks:
+                        start_block = saved.blocks_done
+                        all_translated = list(saved.translated)
+                        context = saved.context
+                        lines_done_in_file_base = sum(len(b) for b in blocks[:start_block])
+                        log(f"Reanudando desde el bloque {start_block + 1}/{n_blocks} "
+                            f"({start_block} ya traducido(s) en el intento anterior)")
+                        if on_lines_progress:
+                            on_lines_progress(
+                                idx, min(lines_done_in_file_base, lines_total_file), lines_total_file,
+                                min(lines_done_global_base + lines_done_in_file_base, lines_total_global),
+                                lines_total_global,
+                            )
+                    elif saved is not None:
+                        log("El intento anterior de este archivo usó otra configuración: se empieza de cero.")
 
                     for b_idx, block in enumerate(blocks):
+                        if b_idx < start_block:
+                            continue
                         if self._cancelled:
                             self._was_cancelled = True
                             break
+                        self._manager.set_progress({
+                            "label": f"{name} · bloque {b_idx + 1}/{n_blocks}",
+                            "file": idx + 1, "files": total_files,
+                            "block": b_idx + 1, "blocks": n_blocks,
+                        })
                         phase(f"Traduciendo bloque {b_idx + 1}/{n_blocks}...")
                         log(f"  Bloque {b_idx + 1}/{n_blocks}...")
 
@@ -393,6 +450,11 @@ class TranslateRunner(BaseTranslationRunner):
                         last = translated[-config.TRANSLATION_CONTEXT_LINES:]
                         context = "\n".join(f"{l['id']}: {l['text']}" for l in last)
 
+                        checkpoint.save(cp_path, checkpoint.Checkpoint(
+                            queue_key=q_key, file_key=f_key, work_info=work_info, title=title,
+                            blocks_done=b_idx + 1, translated=all_translated, context=context,
+                        ))
+
                     if self._cancelled:
                         file_stats.elapsed_seconds = time.time() - file_started_at
                         run_stats.files.append(file_stats)
@@ -410,6 +472,7 @@ class TranslateRunner(BaseTranslationRunner):
 
                     output_srt.parent.mkdir(parents=True, exist_ok=True)
                     write_srt(output_srt, entries)
+                    checkpoint.discard(cp_path)
                     log(f"Guardado: {output_srt}")
                     succeeded += 1
                     file_stats.success = True

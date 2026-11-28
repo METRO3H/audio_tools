@@ -60,6 +60,16 @@ RESOLUTIONS: tuple[str, ...] = ("1280x720", "1920x1080", "3840x2160")
 # Rango del parámetro de calidad (crf / cq / qp): menor es mejor.
 QUALITY_RANGE: tuple[int, int] = (0, 51)
 
+# Fondo "slideshow" (core/actions/slideshow.py): el movimiento necesita al menos 24 fps para verse suave.
+SLIDESHOW_MIN_FPS = 24
+SLIDESHOW_SECONDS_RANGE: tuple[float, float] = (3.0, 600.0)
+SLIDESHOW_TRANSITION_RANGE: tuple[float, float] = (0.5, 10.0)
+SLIDESHOW_FITS: tuple[str, ...] = ("blur", "crop")
+SLIDESHOW_DEFAULTS = {
+    "fps": 30, "resolution": "1920x1080", "slide_seconds": 20.0, "transition_seconds": 1.5,
+    "motion": True, "fit": "blur",
+}
+
 
 def as_config() -> dict:
     """Forma que recibe el frontend (listas y diccionarios planos)."""
@@ -71,6 +81,13 @@ def as_config() -> dict:
         "fps": list(FPS_OPTIONS),
         "resolutions": list(RESOLUTIONS),
         "quality_range": list(QUALITY_RANGE),
+        "slideshow": {
+            "min_fps": SLIDESHOW_MIN_FPS,
+            "seconds_range": list(SLIDESHOW_SECONDS_RANGE),
+            "transition_range": list(SLIDESHOW_TRANSITION_RANGE),
+            "fits": list(SLIDESHOW_FITS),
+            "defaults": dict(SLIDESHOW_DEFAULTS),
+        },
     }
 
 

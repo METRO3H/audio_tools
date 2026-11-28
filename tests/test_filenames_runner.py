@@ -131,3 +131,126 @@ def test_scan_flags_non_english_names_and_ignores_extension(tmp_path):
     assert by_name["hello world.mp3"]["needs_translation"] is False
     assert by_name["サブフォルダ"]["is_dir"] is True and by_name["サブフォルダ"]["needs_translation"] is True
     assert by_name["音声ファイル.wav"]["relative_path"].replace("\\", "/") == "サブフォルダ/音声ファイル.wav"
+
+
+# ── Carpetas o archivos en uso (WinError 5 / 32) ─────────────────────────────
+
+
+import sys
+from pathlib import Path as _Path
+
+import pytest
+
+
+def _flaky_rename(monkeypatch, locked: _Path, failures: int, exc_factory):
+    """Path.rename falla `failures` veces para `locked` y después funciona."""
+    real = _Path.rename
+    calls = {"n": 0}
+
+    def rename(self, target):
+        if _Path(self) == locked and calls["n"] < failures:
+            calls["n"] += 1
+            raise exc_factory()
+        return real(self, target)
+
+    monkeypatch.setattr(_Path, "rename", rename)
+    return calls
+
+
+def _runner_without_waits():
+    runner = FilenameTranslateRunner()
+    runner._sleep = lambda seconds: None
+    return runner
+
+
+def test_a_momentary_lock_is_retried_and_the_rename_succeeds(tmp_path, monkeypatch):
+    folder = tmp_path / "購入特典"
+    folder.mkdir()
+    calls = _flaky_rename(monkeypatch, folder, 2, lambda: PermissionError(13, "Access is denied"))
+    waits = []
+    runner = FilenameTranslateRunner()
+    runner._sleep = waits.append
+
+    result = runner.apply_renames([(str(folder), "Purchase Bonus")])
+
+    assert result["errors"] == []
+    assert (tmp_path / "Purchase Bonus").is_dir()
+    assert calls["n"] == 2 and waits == [0.5, 0.5]
+
+
+def test_a_lock_that_does_not_go_away_reports_a_clear_error_with_the_new_name(tmp_path, monkeypatch):
+    folder = tmp_path / "購入特典"
+    folder.mkdir()
+    calls = _flaky_rename(monkeypatch, folder, 99, lambda: PermissionError(13, "Access is denied"))
+
+    result = _runner_without_waits().apply_renames([(str(folder), "Purchase Bonus")])
+
+    assert calls["n"] == FilenameTranslateRunner.RENAME_ATTEMPTS
+    [err] = result["errors"]
+    assert err["path"] == str(folder) and err["new_name"] == "Purchase Bonus" and err["in_use"] is True
+    assert "está en uso" in err["error"] and "Explorador" in err["error"] and "Reintentar fallidos" in err["error"]
+    assert folder.is_dir()
+
+
+def test_a_file_in_use_by_another_program_gets_its_own_message(tmp_path, monkeypatch):
+    src = tmp_path / "音声.mp3"
+    src.write_text("x")
+
+    def sharing_violation():
+        exc = OSError(13, "The process cannot access the file because it is being used by another process")
+        exc.winerror = 32
+        return exc
+
+    _flaky_rename(monkeypatch, src, 99, sharing_violation)
+    [err] = _runner_without_waits().apply_renames([(str(src), "audio.mp3")])["errors"]
+    assert err["in_use"] is True and "otro programa lo tiene abierto" in err["error"]
+
+
+def test_other_errors_are_not_retried(tmp_path, monkeypatch):
+    missing = tmp_path / "missing.txt"
+    calls = {"n": 0}
+    real = _Path.rename
+
+    def rename(self, target):
+        calls["n"] += 1
+        return real(self, target)
+
+    monkeypatch.setattr(_Path, "rename", rename)
+    [err] = _runner_without_waits().apply_renames([(str(missing), "x.txt")])["errors"]
+    assert calls["n"] == 1
+    assert err["in_use"] is False and err["error"] == "Ya no existe «missing.txt» (¿se movió o se renombró por fuera?)."
+
+
+def test_retrying_only_the_failed_ones_works_after_the_children_were_renamed(tmp_path, monkeypatch):
+    # El caso real: la carpeta falla (en uso) pero lo de adentro ya se renombró; reintentar SOLO la
+    # carpeta, con la ruta y el nombre que trae el error, funciona.
+    folder = tmp_path / "購入特典"
+    folder.mkdir()
+    inner = folder / "特典.txt"
+    inner.write_text("x")
+    _flaky_rename(monkeypatch, folder, 3, lambda: PermissionError(13, "Access is denied"))
+    runner = _runner_without_waits()
+
+    first = runner.apply_renames([(str(folder), "Purchase Bonus"), (str(inner), "bonus.txt")])
+    assert [_Path(r["new"]).name for r in first["renamed"]] == ["bonus.txt"]
+    [err] = first["errors"]
+
+    second = runner.apply_renames([(err["path"], err["new_name"])])
+    assert second["errors"] == []
+    assert (tmp_path / "Purchase Bonus" / "bonus.txt").read_text() == "x"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="el bloqueo de carpetas con archivos abiertos es de Windows")
+def test_real_windows_folder_with_an_open_file_inside(tmp_path):
+    folder = tmp_path / "購入特典"
+    folder.mkdir()
+    inner = folder / "特典.txt"
+    inner.write_text("x")
+    runner = _runner_without_waits()
+
+    with open(inner, "rb"):
+        [err] = runner.apply_renames([(str(folder), "Purchase Bonus")])["errors"]
+        assert err["in_use"] is True and "está en uso" in err["error"]
+
+    assert runner.apply_renames([(err["path"], err["new_name"])])["errors"] == []
+    assert (tmp_path / "Purchase Bonus" / "特典.txt").exists()

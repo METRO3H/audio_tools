@@ -51,6 +51,8 @@ import tempfile
 from pathlib import Path
 import os
 import subprocess
+import threading
+import time
 
 import webview
 
@@ -58,6 +60,13 @@ import config
 from core.actions.merge_audio import MergeAudioAction, resolve_merge
 from core.actions.diverge_audio import DivergeAudioAction, find_diverge_source, resolve_diverge
 from core.actions.audio_to_video import AudioToVideoAction, resolve_audio_to_video
+from core.actions.optimize_image import OptimizeImageRunner, resolve_optimize_image
+from core.actions.embed_subtitles import (
+    SUBTITLE_EXTS,
+    EmbedSubtitlesAction,
+    pair_by_stem,
+    resolve_embed_subtitles,
+)
 from core.transcription import options as whisper_options
 from core.transcription.job import resolve_transcribe, run_transcription
 from core.transcription.transcribe_action import TranscribeAction
@@ -72,6 +81,7 @@ from core.jobs import (
     job_errors,
     job_id_from,
     run_ffmpeg_commands,
+    run_ffmpeg_prepared,
     run_ffmpeg_single,
 )
 from core.media_info import get_duration, get_chapters
@@ -79,6 +89,8 @@ from core.models import (
     MergeOptions,
     DivergeOptions,
     AudioToVideoOptions,
+    OptimizeImageOptions,
+    EmbedSubtitlesOptions,
     TranscribeOptions,
     TranslateOptions,
     ChaptersOptions,
@@ -97,6 +109,13 @@ from core.translation.job import (
 )
 from core.translation.chapters_action import ChaptersAction
 from core.translation import prompts as translation_prompts
+from core.pipeline import notify as pipeline_notify
+from core.pipeline.defaults import asmr_template
+from core.pipeline.model import SCHEMA_VERSION as PIPELINE_SCHEMA_VERSION, parse_template
+from core.pipeline.registry import REMOTE_TOOLS, TOOL_PORTS, TOOLS as PIPELINE_TOOLS
+from core.pipeline.runner import PipelineRunner, new_run_id
+from core.pipeline.store import PipelineStore
+from core.pipeline.validate import has_errors, preview as pipeline_preview, static_issues
 
 from util.image_optimizer import optimize_image, SUPPORTED_EXTS
 
@@ -154,6 +173,77 @@ def _check_mediator(get_models) -> dict:
     }
 
 
+# — Pipeline: adaptador sobre la API pública de las tools ——————————————————————
+
+
+class _PipelineHost:
+    """
+    Lo que core/pipeline/runner.py necesita de la app (ver runner.ToolHost), resuelto con los
+    MISMOS métodos públicos que usa el frontend: el pipeline no conoce las tools por dentro.
+    """
+
+    def __init__(self, api: "AudioToolsAPI"):
+        self._api = api
+
+    def plan(self, tool_id: str, options: dict) -> dict:
+        return getattr(self._api, PIPELINE_TOOLS[tool_id].plan_method)(options)
+
+    def run(self, tool_id: str, options: dict) -> None:
+        getattr(self._api, PIPELINE_TOOLS[tool_id].run_method)(options)
+
+    def cancel_tools(self) -> None:
+        self._api._cancel_tools()
+
+    def observe(self, fn):
+        return self._api._add_event_observer(fn)
+
+    def duration(self, path) -> float:
+        return get_duration(config.FFPROBE_BIN, Path(path))
+
+    def translation_assets(self, language: str) -> tuple[str, str]:
+        return (
+            translation_prompts.get_translation_prompt(language, "srt"),
+            translation_prompts.get_glossary(language),
+        )
+
+    def best_encoder(self) -> str:
+        available = self._api._encoder_probe.available()
+        return next((e for e in video_encoding.ENCODER_PRIORITY if available.get(e)), "cpu")
+
+    # Si el mediador está ocupado, cuántas veces y cada cuánto se vuelve a mirar antes de dar el paso
+    # por fallido: al terminar un paso remoto el mediador tarda un instante en soltar el job.
+    BUSY_RETRIES = 5
+    BUSY_RETRY_SECONDS = 2.0
+    _sleep = staticmethod(time.sleep)
+
+    def remote_target(self, kind: str) -> dict:
+        check = self._api.check_remote_server if kind == "whisper" else self._api.check_remote_translation_server
+        found = check()
+        for _ in range(self.BUSY_RETRIES):
+            if not found.get("found") or found.get("state") not in ("busy", "loading"):
+                break
+            self._sleep(self.BUSY_RETRY_SECONDS)
+            found = check()
+        if not found.get("found"):
+            raise ValueError("No se encontró el server mediador en la red. ¿Está prendido?")
+        if found.get("state") in ("busy", "loading"):
+            raise ValueError(
+                f"El mediador está ocupado (modelo: {found.get('busy_model') or 'desconocido'})."
+            )
+        return {"mode": "remote", "host": found["host"], "port": found["port"]}
+
+    def emit(self, event: str, detail: dict) -> None:
+        self._api._dispatch(event, detail)
+
+    def alert(self) -> None:
+        title = getattr(self._api._window, "title", None) or "Audio Tools"
+        pipeline_notify.flash_and_beep(pipeline_notify.find_window(title))
+
+
+def _parse_pipeline(template) -> "object":
+    return parse_template(template, TOOL_PORTS, REMOTE_TOOLS)
+
+
 # — API —————————————————————————————————————————————————————————————————————
 
 
@@ -170,6 +260,7 @@ class AudioToolsAPI:
         self._translate_runner = TranslateRunner()
         self._chapters_runner = ChaptersTranslateRunner()
         self._filenames_runner = FilenameTranslateRunner()
+        self._image_runner = OptimizeImageRunner()
         # RemoteWhisperRunner, o TranslateRunner/ChaptersTranslateRunner/
         # FilenameTranslateRunner con un RemoteLlamaBackend, en curso —
         # nunca más de uno a la vez (todas las tools son mutuamente
@@ -177,6 +268,41 @@ class AudioToolsAPI:
         self._active_remote_runner = None
         self._encoder_probe = video_encoding.EncoderProbe(config.FFMPEG_BIN)
         self._ui_state = UiStateStore(config.UI_STATE_FILE)
+        # Observadores de los eventos que se emiten al frontend (ver _dispatch). Hoy: el Pipeline,
+        # que espera el `done` de cada paso. Las tools no saben que existen.
+        self._observers: list = []
+        self._observers_lock = threading.Lock()
+        self._pipeline_store = PipelineStore(config.PIPELINES_DIR)
+        self._pipeline = PipelineRunner(_PipelineHost(self), self._pipeline_store)
+
+    # — Despacho de eventos ———————————————————————————————————————————————————
+
+    def _dispatch(self, event: str, detail: dict) -> None:
+        """
+        Emite un evento al frontend y se lo pasa a los observadores. Un observador que falla no
+        impide que el evento llegue a la ventana ni a los demás observadores.
+        """
+        if self._window is not None:
+            _emit(self._window, event, detail)
+        with self._observers_lock:
+            observers = list(self._observers)
+        for observer in observers:
+            try:
+                observer(event, detail)
+            except Exception:  # noqa: BLE001 - un observador roto no debe cortar los eventos
+                pass
+
+    def _add_event_observer(self, observer) -> callable:
+        """Registra `observer(event, detail)`; devuelve la función que lo quita."""
+        with self._observers_lock:
+            self._observers.append(observer)
+
+        def remove() -> None:
+            with self._observers_lock:
+                if observer in self._observers:
+                    self._observers.remove(observer)
+
+        return remove
 
     def set_window(self, window: webview.Window) -> None:
         """Llamado desde main.py una vez que la ventana está lista."""
@@ -213,12 +339,23 @@ class AudioToolsAPI:
         return get_duration(config.FFPROBE_BIN, Path(file_path))
 
     def cancel(self) -> None:
-        """Cancela la operación en curso. Usa kill() como fallback en Windows."""
+        """
+        Cancela la operación en curso (y el pipeline, si hay uno corriendo). Usa kill() como
+        fallback en Windows.
+        """
+        if self._pipeline.running:
+            self._pipeline.cancel()  # también cancela el job del paso en curso
+            return
+        self._cancel_tools()
+
+    def _cancel_tools(self) -> None:
+        """Cancela el job de la tool en curso, sin tocar el pipeline."""
         self._ffmpeg.cancel()
         self._whisper.cancel()
         self._translate_runner.cancel()
         self._chapters_runner.cancel()
         self._filenames_runner.cancel()
+        self._image_runner.cancel()
         if self._active_remote_runner is not None:
             self._active_remote_runner.cancel()
 
@@ -291,7 +428,7 @@ class AudioToolsAPI:
         (generado por el frontend). La salida se escribe junto al primer archivo.
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="merge",
             job_id=job_id_from(options),
         )
@@ -363,7 +500,7 @@ class AudioToolsAPI:
         El run lee la duración del archivo y, en modo "chapters", los capítulos.
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="diverge",
             job_id=job_id_from(options),
         )
@@ -422,7 +559,7 @@ class AudioToolsAPI:
         (generado por el frontend). Ver core/models.py::AudioToVideoOptions.
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="audio_to_video",
             job_id=job_id_from(options),
         )
@@ -431,9 +568,246 @@ class AudioToolsAPI:
             inputs = resolve_audio_to_video(opts, lambda path: get_duration(config.FFPROBE_BIN, path))
             action = AudioToVideoAction()
             plan = action.plan(inputs.config, inputs.durations)
-            commands = action.build_commands(inputs.config, plan)
+            plan.output_dir.mkdir(parents=True, exist_ok=True)
+            if not inputs.config.slideshow:
+                run_ffmpeg_commands(self._ffmpeg, action.build_commands(inputs.config, plan), events)
+                return
+            # Slideshow: un clip corto en loop (en una carpeta temporal) que se repite en cada video.
+            workdir = Path(tempfile.mkdtemp(prefix="audiotools_slideshow_"))
+            try:
+                prepare, commands = action.build_slideshow(inputs.config, plan, workdir)
+                run_ffmpeg_prepared(
+                    self._ffmpeg, prepare, commands, events,
+                    cleanup=lambda: shutil.rmtree(workdir, ignore_errors=True),
+                )
+            except BaseException:
+                shutil.rmtree(workdir, ignore_errors=True)  # el job no llegó a arrancar
+                raise
+
+    # — Optimizar imagen ————————————————————————————————————————————————————
+
+    def plan_optimize_image(self, options: dict) -> dict:
+        """
+        Qué va a hacer Optimizar imagen, sin ejecutarlo: por cada imagen, su peso, si se usa tal
+        cual (ya cumple el límite), si se reutiliza un _opt.jpg existente o si se genera uno (y si
+        se sobrescribirá). Es la misma planificación que usa run_optimize_image.
+
+        Opciones (claves snake_case; ver core/models.py::OptimizeImageOptions): las mismas que
+        run_optimize_image, sin job_id.
+
+        Nunca lanza: devuelve {"error": "mensaje"} si algo falla; si todo va bien,
+            {"max_bytes": int, "to_optimize": int,
+             "files": [{index, name, path, size_bytes, action, output, output_name, exists}, ...]}
+        No escribe nada.
+        """
+        try:
+            return resolve_optimize_image(OptimizeImageOptions.from_dict(options)).to_dict()
+        except Exception as exc:  # noqa: BLE001 - el frontend solo necesita el mensaje
+            return {"error": describe_error(exc)}
+
+    def run_optimize_image(self, options: dict) -> None:
+        """
+        Optimiza cada imagen ('<nombre>_opt.jpg' junto al original). Retorna de inmediato: el
+        avance llega por los eventos audiotools:start/log/progress/done (todos con job_id).
+        Cualquier error llega como audiotools:done con success=false y error, nunca como
+        excepción. Si alguna imagen no baja del límite, el job termina bien con un `warning`.
+
+        Opciones: ver plan_optimize_image, más job_id (generado por el frontend).
+        """
+        events = JobEvents(
+            lambda event, detail: self._dispatch(event, detail),
+            tool="optimize_image",
+            job_id=job_id_from(options),
+        )
+        with job_errors(events):
+            plan = resolve_optimize_image(OptimizeImageOptions.from_dict(options))
+            self._image_runner.run(plan, events)
+
+    # — Incrustar subtítulos ———————————————————————————————————————————————
+
+    def scan_embed_subtitles(self, base_folder: str, subtitle_subfolder: str = "english") -> dict:
+        """
+        Empareja los videos de base_folder/videos con los subtítulos de
+        base_folder/transcriptions/<subtitle_subfolder> por nombre (sin extensión). No escribe nada.
+        Retorna { pairs: [{video, subtitle}], unmatched_videos, unmatched_subtitles, error }.
+        """
+        base = Path(base_folder)
+        videos_dir = base / "videos"
+        subs_dir = base / "transcriptions" / (subtitle_subfolder or "english")
+        empty = {"pairs": [], "unmatched_videos": [], "unmatched_subtitles": []}
+        if not videos_dir.is_dir():
+            return {**empty, "error": "No existe la carpeta ./videos"}
+        if not subs_dir.is_dir():
+            return {**empty, "error": f"No existe la carpeta ./transcriptions/{subs_dir.name}"}
+
+        videos = sorted(
+            (f for f in videos_dir.iterdir() if f.is_file() and f.suffix.lower() in _VIDEO_EXTS),
+            key=lambda f: f.name,
+        )
+        subs = sorted(
+            (f for f in subs_dir.iterdir() if f.is_file() and f.suffix.lower() in SUBTITLE_EXTS),
+            key=lambda f: f.name,
+        )
+        return {**pair_by_stem(videos, subs).to_dict(), "error": None}
+
+    def pair_embed_subtitles(self, video_paths: list[str], subtitle_paths: list[str]) -> dict:
+        """Empareja por nombre videos y subtítulos elegidos a mano (ver scan_embed_subtitles)."""
+        return pair_by_stem(_paths(video_paths), _paths(subtitle_paths)).to_dict()
+
+    def plan_embed_subtitles(self, options: dict) -> dict:
+        """
+        Qué va a producir Incrustar subtítulos, sin ejecutarlo: por cada video, su subtítulo, su
+        duración y el video que se escribirá (y si ya existe y se sobrescribirá).
+
+        Opciones (claves snake_case; ver core/models.py::EmbedSubtitlesOptions): las mismas que
+        run_embed_subtitles, sin job_id. Conviene enviar `durations` para no lanzar ffprobe.
+
+        Nunca lanza: devuelve {"error": "mensaje"} si algo falla; si todo va bien,
+            {"output_dir", "language", "total_duration",
+             "files": [{index, name, path, subtitle, subtitle_name, duration, output, output_name, exists}]}
+        No crea carpetas ni escribe nada.
+        """
+        try:
+            opts = EmbedSubtitlesOptions.from_dict(options)
+            return resolve_embed_subtitles(
+                opts, lambda path: get_duration(config.FFPROBE_BIN, path)
+            ).to_dict()
+        except Exception as exc:  # noqa: BLE001 - el frontend solo necesita el mensaje
+            return {"error": describe_error(exc)}
+
+    def run_embed_subtitles(self, options: dict) -> None:
+        """
+        Agrega a cada video su subtítulo como pista soft (sin recodificar), en
+        <base_folder>/videos/<output_subfolder>/<nombre>.mp4. Retorna de inmediato: el avance llega
+        por los eventos audiotools:start/log/progress/done (todos con job_id). Cualquier error llega
+        como audiotools:done con success=false y error, nunca como excepción.
+
+        Opciones: ver plan_embed_subtitles, más job_id (generado por el frontend).
+        """
+        events = JobEvents(
+            lambda event, detail: self._dispatch(event, detail),
+            tool="embed_subtitles",
+            job_id=job_id_from(options),
+        )
+        with job_errors(events):
+            opts = EmbedSubtitlesOptions.from_dict(options)
+            plan = resolve_embed_subtitles(opts, lambda path: get_duration(config.FFPROBE_BIN, path))
+            commands = EmbedSubtitlesAction().build_commands(plan)
             plan.output_dir.mkdir(parents=True, exist_ok=True)
             run_ffmpeg_commands(self._ffmpeg, commands, events)
+
+    # — Pipeline ————————————————————————————————————————————————————————————
+
+    def get_pipeline_catalog(self) -> dict:
+        """Lo que el editor necesita: las tools con sus puertos, la versión y la plantilla de referencia."""
+        return {
+            "schema_version": PIPELINE_SCHEMA_VERSION,
+            "tools": [t.to_dict() for t in PIPELINE_TOOLS.values()],
+            "default_template": asmr_template(),
+        }
+
+    def list_pipeline_templates(self) -> list[dict]:
+        return self._pipeline_store.list_templates()
+
+    def get_pipeline_template(self, template_id: str) -> dict | None:
+        try:
+            return self._pipeline_store.get_template(template_id)
+        except ValueError:
+            return None
+
+    def save_pipeline_template(self, template: dict) -> dict:
+        """
+        Guarda una plantilla si su FORMA es válida, aunque tenga problemas de contenido (se pueden
+        guardar a medias). Nunca lanza: {"ok": True, "issues": [...]} o {"error": "mensaje"}.
+        """
+        try:
+            parsed = _parse_pipeline(template)
+            self._pipeline_store.save_template(parsed.to_dict())
+            return {"ok": True, "issues": static_issues(parsed)}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": describe_error(exc)}
+
+    def delete_pipeline_template(self, template_id: str) -> bool:
+        try:
+            return self._pipeline_store.delete_template(template_id)
+        except ValueError:
+            return False
+
+    def validate_pipeline(self, template: dict) -> dict:
+        """Validación sin disco. Nunca lanza: {"issues": [...]} o {"error": "mensaje"} (forma inválida)."""
+        try:
+            return {"issues": static_issues(_parse_pipeline(template))}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": describe_error(exc)}
+
+    def preview_pipeline(self, template: dict, base_folder: str, overrides: dict | None = None) -> dict:
+        """
+        Vista previa con los archivos de la carpeta base: {"sources", "steps", "issues"} (ver
+        core/pipeline/validate.py::preview). Nunca lanza: {"error": "mensaje"} si la forma no vale.
+        No escribe nada.
+        """
+        try:
+            return pipeline_preview(_parse_pipeline(template), base_folder, overrides, host=_PipelineHost(self))
+        except Exception as exc:  # noqa: BLE001
+            return {"error": describe_error(exc)}
+
+    def run_pipeline(self, options: dict) -> dict:
+        """
+        Arranca un pipeline. options: {template, base_folder, run_params?, overrides?, run_id?}.
+        Retorna de inmediato {"run_id"} y el avance llega por audiotools:pipeline:run (el estado
+        completo, en cada cambio) y audiotools:pipeline:alert (cuando un paso falla); los pasos emiten
+        además sus propios audiotools:* con su job_id. Si la vista previa tiene errores no arranca.
+        Nunca lanza: {"error": "mensaje"}.
+        """
+        try:
+            if not isinstance(options, dict):
+                raise ValueError("Las opciones deben ser un objeto.")
+            template = _parse_pipeline(options.get("template"))
+            base_folder = options.get("base_folder") or ""
+            overrides = options.get("overrides") or {}
+            run_params = options.get("run_params") or {}
+            if not isinstance(run_params, dict) or not all(isinstance(v, str) for v in run_params.values()):
+                raise ValueError("Los parámetros de la ejecución deben ser textos.")
+            check = pipeline_preview(template, base_folder, overrides, host=_PipelineHost(self))
+            if has_errors(check["issues"]):
+                first = next(i for i in check["issues"] if i["level"] == "error")
+                raise ValueError("El pipeline tiene errores: " + first["message"])
+            run_id = options.get("run_id") or new_run_id()
+            self._pipeline.start(template, base_folder, run_params, overrides, run_id)
+            return {"run_id": run_id}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": describe_error(exc)}
+
+    def cancel_pipeline(self) -> None:
+        self._pipeline.cancel()
+
+    def resume_pipeline(self, run_id: str) -> dict:
+        """Retoma una ejecución guardada desde su primer paso no terminado. Nunca lanza."""
+        try:
+            run = self._pipeline_store.get_run(run_id)
+            if run is None:
+                raise ValueError("No se encontró esa ejecución.")
+            _parse_pipeline(run.get("template"))  # una plantilla de otra versión no se retoma
+            self._pipeline.resume(run)
+            return {"run_id": run_id}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": describe_error(exc)}
+
+    def get_pipeline_run(self, run_id: str) -> dict | None:
+        active = self._pipeline.snapshot()
+        if active and active.get("run_id") == run_id:
+            return active
+        try:
+            return self._pipeline_store.get_run(run_id)
+        except ValueError:
+            return None
+
+    def list_pipeline_runs(self) -> list[dict]:
+        return self._pipeline_store.list_runs()
+
+    def get_active_pipeline_run(self) -> dict | None:
+        """La ejecución en curso (para reconectarse si la UI se recargó), o None."""
+        return self._pipeline.snapshot() if self._pipeline.running else None
 
     # — Transcribe ——————————————————————————————————————————————————————————
 
@@ -496,7 +870,7 @@ class AudioToolsAPI:
         Ver core/models.py::TranscribeOptions.
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="transcribe",
             job_id=job_id_from(options),
         )
@@ -521,7 +895,7 @@ class AudioToolsAPI:
                     self._active_remote_runner = None
 
             def emit_file_log(file_index: int, message: str) -> None:
-                _emit(self._window, "audiotools:transcribe:file_log", {
+                self._dispatch("audiotools:transcribe:file_log", {
                     "job_id": events.job_id,
                     "file_index": file_index,
                     "message": message,
@@ -538,14 +912,14 @@ class AudioToolsAPI:
     def pick_files(self, file_types: list[str] | None = None, base_folder: str | None = None, media_type: str = 'audio') -> list[str]:
         if file_types:
             exts = ";".join(file_types)
-            label = "Audio files" if media_type == 'audio' else "Video files"
+            label = {"audio": "Audio files", "image": "Image files"}.get(media_type, "Video files")
             types = (f"{label} ({exts})", "All files (*.*)")
         else:
             types = ("All files (*.*)",)
 
         directory = str(config.DEFAULT_BASE_FOLDER)
         if base_folder:
-            subfolder = 'audios' if media_type == 'audio' else 'videos'
+            subfolder = {"audio": "audios", "image": "images"}.get(media_type, "videos")
             sub_dir = Path(base_folder) / subfolder
             directory = str(sub_dir) if sub_dir.is_dir() else base_folder
 
@@ -683,6 +1057,26 @@ class AudioToolsAPI:
             "optimized": optimized,
         }
 
+    def scan_images(self, base_folder: str) -> dict:
+        """
+        Lista las imágenes de base_folder/images (sin las ya optimizadas, '_opt'), sin tocarlas
+        (a diferencia de scan_images_folder, que optimiza la que elige).
+        Retorna { files: [...], error: str | None }
+        """
+        from util.image_optimizer import OPT_SUFFIX
+
+        images_dir = Path(base_folder) / "images"
+        if not images_dir.is_dir():
+            return {"files": [], "error": "No existe la carpeta ./images"}
+
+        files = sorted(
+            [f for f in images_dir.iterdir()
+             if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS
+             and not f.stem.endswith(OPT_SUFFIX)],
+            key=lambda f: f.name,
+        )
+        return {"files": [str(f) for f in files], "error": None}
+
     def scan_audio_parts_or_audios(self, base_folder: str) -> dict:
         """
         Busca audios en ./audios/parts primero.
@@ -775,7 +1169,7 @@ class AudioToolsAPI:
         idéntico. Ver core/models.py::TranslateOptions.
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="translate",
             job_id=job_id_from(options),
         )
@@ -785,7 +1179,9 @@ class AudioToolsAPI:
 
             if opts.target is not None:
                 from core.translation.remote_backend import RemoteLlamaBackend
-                runner = TranslateRunner(backend=RemoteLlamaBackend(opts.target.host, opts.target.port))
+                runner = TranslateRunner(
+                    backend=RemoteLlamaBackend(opts.target.host, opts.target.port, on_log=events.log),
+                )
                 self._active_remote_runner = runner
             else:
                 # Mismo orden que antes del contrato: primero whisper (otro proceso que compite
@@ -798,11 +1194,18 @@ class AudioToolsAPI:
                 if opts.target is not None:
                     self._active_remote_runner = None
 
+            # Remoto: la sesión con el mediador se cierra ANTES del `done`, para que quien lo espera
+            # (el pipeline, otra tool) ya encuentre el mediador libre. Local: el modelo queda
+            # cargado para la próxima corrida, como siempre.
+            close_remote = runner.unload if opts.target is not None else None
+
             def emit(event: str, detail: dict) -> None:
-                _emit(self._window, event, detail)
+                self._dispatch(event, detail)
 
             try:
-                run_translate_job(runner, plan, opts, events, emit, on_finished=release_remote)
+                run_translate_job(
+                    runner, plan, opts, events, emit, on_finished=release_remote, before_done=close_remote,
+                )
             except BaseException:
                 release_remote()  # el runner no llegó a arrancar: no queda nada que cancelar
                 raise
@@ -835,7 +1238,7 @@ class AudioToolsAPI:
         Opciones: ver plan_translate_chapters, más job_id y target (igual que run_translate).
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="translate_chapters",
             job_id=job_id_from(options),
         )
@@ -846,7 +1249,9 @@ class AudioToolsAPI:
 
             if opts.target is not None:
                 from core.translation.remote_backend import RemoteLlamaBackend
-                runner = ChaptersTranslateRunner(backend=RemoteLlamaBackend(opts.target.host, opts.target.port))
+                runner = ChaptersTranslateRunner(
+                    backend=RemoteLlamaBackend(opts.target.host, opts.target.port, on_log=events.log),
+                )
                 self._active_remote_runner = runner
             else:
                 self._whisper.unload()
@@ -857,11 +1262,18 @@ class AudioToolsAPI:
                 if opts.target is not None:
                     self._active_remote_runner = None
 
+            # Remoto: la sesión con el mediador se cierra ANTES del `done`, para que quien lo espera
+            # (el pipeline, otra tool) ya encuentre el mediador libre. Local: el modelo queda
+            # cargado para la próxima corrida, como siempre.
+            close_remote = runner.unload if opts.target is not None else None
+
             def emit(event: str, detail: dict) -> None:
-                _emit(self._window, event, detail)
+                self._dispatch(event, detail)
 
             try:
-                run_translate_chapters_job(runner, plan, opts, events, emit, on_finished=release_remote)
+                run_translate_chapters_job(
+                    runner, plan, opts, events, emit, on_finished=release_remote, before_done=close_remote,
+                )
             except BaseException:
                 release_remote()
                 raise
@@ -904,7 +1316,7 @@ class AudioToolsAPI:
         cliente) siguen siendo siempre locales sea cual sea el modo.
         """
         events = JobEvents(
-            lambda event, detail: _emit(self._window, event, detail),
+            lambda event, detail: self._dispatch(event, detail),
             tool="translate_filenames",
             job_id=job_id_from(options),
         )
@@ -913,7 +1325,9 @@ class AudioToolsAPI:
 
             if opts.target is not None:
                 from core.translation.remote_backend import RemoteLlamaBackend
-                runner = FilenameTranslateRunner(backend=RemoteLlamaBackend(opts.target.host, opts.target.port))
+                runner = FilenameTranslateRunner(
+                    backend=RemoteLlamaBackend(opts.target.host, opts.target.port, on_log=events.log),
+                )
                 self._active_remote_runner = runner
             else:
                 self._whisper.unload()
@@ -924,11 +1338,18 @@ class AudioToolsAPI:
                 if opts.target is not None:
                     self._active_remote_runner = None
 
+            # Remoto: la sesión con el mediador se cierra ANTES del `done`, para que quien lo espera
+            # (el pipeline, otra tool) ya encuentre el mediador libre. Local: el modelo queda
+            # cargado para la próxima corrida, como siempre.
+            close_remote = runner.unload if opts.target is not None else None
+
             def emit(event: str, detail: dict) -> None:
-                _emit(self._window, event, detail)
+                self._dispatch(event, detail)
 
             try:
-                run_translate_filenames_job(runner, opts, events, emit, on_finished=release_remote)
+                run_translate_filenames_job(
+                    runner, opts, events, emit, on_finished=release_remote, before_done=close_remote,
+                )
             except BaseException:
                 release_remote()
                 raise

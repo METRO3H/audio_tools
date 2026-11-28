@@ -200,16 +200,6 @@
 
             <!-- Línea reservada aunque no haya plan todavía: así no empuja el botón al llegar. -->
             <span class="min-h-4 truncate text-xs text-white/20">{plan ? `→ ${plan.output_name}` : ""}</span>
-            {#if excludedNames.length}
-               <span class="text-xs text-yellow-400">
-                  Se excluirá del merge: {excludedNames.join(", ")} (es el archivo de salida)
-               </span>
-            {/if}
-
-            {#if planError}
-               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
-            {/if}
-
             <!-- Botón -->
             <button
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium
@@ -220,6 +210,17 @@
             >
                Ejecutar merge
             </button>
+
+            <!-- Lo que llega con el plan va DEBAJO del botón: así, al aparecer, no mueve nada de arriba. -->
+            {#if excludedNames.length}
+               <span class="text-xs text-yellow-400">
+                  Se excluirá del merge: {excludedNames.join(", ")} (es el archivo de salida)
+               </span>
+            {/if}
+
+            {#if planError}
+               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
+            {/if}
          </div>
       </main>
    </div>

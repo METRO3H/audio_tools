@@ -33,6 +33,10 @@
     *   noModelsLabel      texto del combo cuando `models` está vacío
     *   remoteNoModelsHint  texto de aviso (opcional) cuando el modo es remoto y
     *                    `models` está vacío — p. ej. qué carpeta llenar en el mediador
+    *   store            opcional: un objeto {selectedModel, nGpuLayers, nCtx, temperature} que se
+    *                    edita en lugar de los dos persisted() (lo usan los pasos del Pipeline, cuyos
+    *                    valores viven en la plantilla y no en localStorage). Con `store` no hace
+    *                    falta storageKey y no se escribe nada en localStorage.
     */
 
    import Field from "@shared/ui/Field.svelte";
@@ -47,27 +51,37 @@
       settings = $bindable(),
       noModelsLabel = "Sin modelos",
       remoteNoModelsHint = "",
+      store = null,
    } = $props();
 
    // storageKey es fijo por instancia (cada vista pasa un literal, p. ej. "translate_srt"); no
    // está pensado para cambiar en caliente — igual que persisted() en sí, que solo se puede
    // llamar durante la inicialización. untrack() lo deja explícito en vez de que Svelte avise
    // "esto solo captura el valor inicial" como si fuera sin querer.
+   const external = untrack(() => store);
    const key = untrack(() => storageKey);
-   const local = persisted(`${key}_local_config`, {
-      selectedModel: "",
-      nGpuLayers: 20,
-      nCtx: 4096,
-      temperature: 0.3,
-   });
-   const remote = persisted(`${key}_remote_config`, {
-      selectedModel: "",
-      nGpuLayers: 0,
-      nCtx: 4096,
-      temperature: 0.3,
-   });
+   const local = external
+      ? null
+      : persisted(`${key}_local_config`, {
+           selectedModel: "",
+           nGpuLayers: 20,
+           nCtx: 4096,
+           temperature: 0.3,
+        });
+   const remote = external
+      ? null
+      : persisted(`${key}_remote_config`, {
+           selectedModel: "",
+           nGpuLayers: 0,
+           nCtx: 4096,
+           temperature: 0.3,
+        });
 
    $effect(() => {
+      if (external) {
+         settings = target.mode ? external : undefined;
+         return;
+      }
       settings = target.mode === "remote" ? remote : target.mode === "local" ? local : undefined;
    });
 

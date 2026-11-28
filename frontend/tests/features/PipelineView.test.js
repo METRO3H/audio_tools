@@ -1,0 +1,409 @@
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/svelte";
+import { tick } from "svelte";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
+
+const bridge = vi.hoisted(() => {
+   const fns = {};
+   return new Proxy(fns, { get: (target, key) => (target[key] ??= vi.fn()) });
+});
+vi.mock("@shared/services/bridge.svelte.js", () => ({ bridge }));
+
+import PipelineView from "@pipeline/PipelineView.svelte";
+import PipelineEditor from "@pipeline/PipelineEditor.svelte";
+import PipelineLaunch from "@pipeline/PipelineLaunch.svelte";
+import PipelineRunView from "@pipeline/PipelineRunView.svelte";
+import { pipelineState, currentJobId } from "@pipeline/pipelineState.svelte.js";
+import { forEditing } from "@pipeline/pipelineTools.js";
+import { appConfig } from "@shared/state/config.svelte.js";
+import { progress } from "@shared/state/progress.svelte.js";
+import { TRANSCRIBE_CAPS } from "./transcribeCaps.js";
+import { CATALOG, TOOLS, VIDEO_CAPS, runSnapshot } from "./pipelineFixtures.js";
+
+const flush = async () => {
+   for (let i = 0; i < 4; i++) {
+      await tick();
+      await Promise.resolve();
+   }
+};
+const settle = async (ms = 400) => {
+   await vi.advanceTimersByTimeAsync(ms);
+   await flush();
+};
+const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
+
+beforeEach(() => {
+   vi.useFakeTimers();
+   localStorage.clear();
+   vi.resetAllMocks();
+   progress.reset();
+   pipelineState.reset();
+   appConfig.baseFolder = "C:/Obra";
+   appConfig.transcription = TRANSCRIBE_CAPS;
+   appConfig.videoEncoding = VIDEO_CAPS;
+   bridge.get_pipeline_catalog.mockResolvedValue(CATALOG);
+   bridge.list_pipeline_templates.mockResolvedValue([]);
+   bridge.list_pipeline_runs.mockResolvedValue([]);
+   bridge.get_active_pipeline_run.mockResolvedValue(null);
+   bridge.validate_pipeline.mockResolvedValue({ issues: [] });
+});
+afterEach(() => {
+   cleanup();
+   vi.useRealTimers();
+});
+
+// ── Estado global ─────────────────────────────────────────────────────────────
+
+describe("pipelineState", () => {
+   it("toma el estado de cada audiotools:pipeline:run y apunta progress al job del paso en curso", () => {
+      const run = runSnapshot({ current_step: "transcribir" });
+      run.steps[0] = { ...run.steps[0], state: "running", job_id: "pl-1-transcribir-1" };
+      emit("audiotools:pipeline:run", { run_id: "run-1", run });
+      expect(pipelineState.running).toBe(true);
+      expect(progress.jobId).toBe("pl-1-transcribir-1");
+      expect(progress.running).toBe(true);
+      expect(currentJobId(run)).toBe("pl-1-transcribir-1");
+
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: { ...run, state: "ok", current_step: null } });
+      expect(pipelineState.running).toBe(false);
+   });
+
+   it("acumula los avisos de la ejecución actual y descarta los de otra", () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: runSnapshot() });
+      emit("audiotools:pipeline:alert", { run_id: "run-1", step_id: "traducir", step_label: "Translate", state: "failed", message: "x" });
+      emit("audiotools:pipeline:alert", { run_id: "otra", step_id: "a", step_label: "a", state: "failed", message: "y" });
+      expect(pipelineState.alerts.map((a) => a.message)).toEqual(["x"]);
+      pipelineState.dismiss(0);
+      expect(pipelineState.alerts).toEqual([]);
+   });
+});
+
+// ── Vista principal ───────────────────────────────────────────────────────────
+
+describe("PipelineView", () => {
+   it("sin plantillas ofrece empezar desde la de ASMR y abre el editor con ella", async () => {
+      render(PipelineView, { props: { goHome: vi.fn() } });
+      await flush();
+      expect(screen.getByText(/Todavía no hay plantillas/)).toBeTruthy();
+      await fireEvent.click(screen.getByRole("button", { name: "+ Desde la plantilla ASMR" }));
+      await flush();
+      expect(screen.getByLabelText("Nombre del pipeline").value).toBe(CATALOG.default_template.name);
+      expect(screen.getAllByRole("article")).toHaveLength(4);
+   });
+
+   it("si hay una ejecución en curso (la UI se recargó) va directo a verla", async () => {
+      bridge.get_active_pipeline_run.mockResolvedValue(runSnapshot());
+      render(PipelineView, { props: { goHome: vi.fn() } });
+      await flush();
+      expect(screen.getByRole("button", { name: "Cancelar pipeline" })).toBeTruthy();
+   });
+
+   it("un fallo al cargar el catálogo se muestra", async () => {
+      bridge.get_pipeline_catalog.mockRejectedValue(new Error("sin backend"));
+      render(PipelineView, { props: { goHome: vi.fn() } });
+      await flush();
+      expect(screen.getByRole("alert").textContent).toContain("sin backend");
+   });
+});
+
+// ── Editor ────────────────────────────────────────────────────────────────────
+
+function mountEditor(template = forEditing(CATALOG.default_template)) {
+   const onLaunch = vi.fn();
+   render(PipelineEditor, { props: { template, tools: TOOLS, goBack: vi.fn(), onLaunch } });
+   return { onLaunch };
+}
+
+const lastValidated = () => bridge.validate_pipeline.mock.calls.at(-1)?.[0];
+
+describe("PipelineEditor", () => {
+   it("valida en vivo la plantilla con los parámetros recalculados desde los ajustes", async () => {
+      mountEditor();
+      await settle();
+      const sent = lastValidated();
+      expect(sent.steps.map((s) => s.tool)).toEqual(["transcribe", "translate", "audio_to_video", "embed_subtitles"]);
+      expect(sent.steps[2].params).toMatchObject({ background_mode: "slideshow", fps: 30, resolution: "1920x1080", slide_seconds: 20 });
+      expect(sent.steps[0].params.model_size).toBe("large-v3");
+   });
+
+   it("marca en rojo el paso con errores y lista el problema", async () => {
+      bridge.validate_pipeline.mockResolvedValue({
+         issues: [{ level: "error", step: "traducir", message: "«Translate (.srt)»: Elige un modelo de traducción." }],
+      });
+      mountEditor();
+      await settle();
+      const step = screen.getByRole("article", { name: /Paso 2/ });
+      expect(step.className).toContain("border-red-500/40");
+      expect(screen.getByText(/Elige un modelo de traducción/).textContent).toContain("Paso 2 ·");
+      expect(screen.getByRole("button", { name: "Guardar y ejecutar" }).disabled).toBe(true);
+   });
+
+   it("cambiar una conexión se refleja en lo que se valida", async () => {
+      mountEditor();
+      await settle();
+      await fireEvent.change(screen.getByLabelText("Subtítulos", { selector: "#in-subtitulos-subtitle" }), {
+         target: { value: "step:transcribir" },
+      });
+      await settle();
+      expect(lastValidated().steps[3].inputs.subtitle).toBe("step:transcribir");
+   });
+
+   it("agregar un paso sugiere la salida más reciente del tipo de su entrada", async () => {
+      mountEditor();
+      await fireEvent.change(screen.getByLabelText("Agregar paso"), { target: { value: "embed_subtitles" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+      await settle();
+      const added = lastValidated().steps.at(-1);
+      expect(added.tool).toBe("embed_subtitles");
+      expect(added.inputs).toEqual({ video: "step:subtitulos", subtitle: "step:traducir" });
+   });
+
+   it("subir un paso por encima de su dependencia la desconecta", async () => {
+      mountEditor();
+      await fireEvent.click(screen.getByRole("button", { name: "Subir el paso 2" }));
+      await settle();
+      expect(lastValidated().steps[0].id).toBe("traducir");
+      expect(lastValidated().steps[0].inputs).toEqual({});
+   });
+
+   it("quitar una fuente la desconecta de los pasos", async () => {
+      mountEditor();
+      await fireEvent.click(screen.getByRole("button", { name: /Quitar la fuente Imágenes/ }));
+      await settle();
+      expect(lastValidated().sources.map((s) => s.id)).toEqual(["voz", "final"]);
+      expect(lastValidated().steps[2].inputs).toEqual({ audio: "source:final" });
+   });
+
+   it("las opciones de un paso usan el formulario de la tool y cambian sus parámetros", async () => {
+      mountEditor();
+      await fireEvent.change(screen.getByLabelText("Agregar paso"), { target: { value: "optimize_image" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+      await flush();
+      const step = screen.getByRole("article", { name: /Paso 5/ }); // Optimizar imagen
+      await fireEvent.click(within(step).getByRole("button", { name: "Opciones…" }));
+      await flush();
+      const dialog = screen.getByRole("dialog", { name: /Opciones: Optimizar imagen/ });
+      await fireEvent.input(within(dialog).getByLabelText("Peso máximo (kb)"), { target: { value: "350" } });
+      await settle();
+      expect(lastValidated().steps[4].params).toEqual({ max_kb: 350 });
+   });
+
+   it("Audio→Video: el slideshow se configura en el paso con el mismo formulario que la tool", async () => {
+      bridge.detect_encoders.mockResolvedValue({ cpu: true, nvidia: true });
+      mountEditor();
+      await fireEvent.click(within(screen.getByRole("article", { name: /Paso 3/ })).getByRole("button", { name: "Opciones…" }));
+      await flush();
+      const dialog = screen.getByRole("dialog", { name: /Opciones: Audio → Video/ });
+      await fireEvent.click(within(dialog).getByRole("switch", { name: "Movimiento sutil" }));
+      await fireEvent.input(within(dialog).getByLabelText("Segundos por imagen"), { target: { value: "45" } });
+      await settle();
+      expect(lastValidated().steps[2].params).toMatchObject({ background_mode: "slideshow", motion: false, slide_seconds: 45 });
+
+      await fireEvent.click(within(within(dialog).getByRole("group", { name: "Fondo" })).getByRole("button", { name: "Imagen fija" }));
+      await settle();
+      expect(lastValidated().steps[2].params).not.toHaveProperty("background_mode");
+      expect(lastValidated().steps[2].params.fps).toBe(1);
+   });
+
+   it("Translate: el modelo se elige con TranslationSettings y queda en la plantilla, no en localStorage", async () => {
+      bridge.list_translation_models.mockResolvedValue(["a.gguf", "b.gguf"]);
+      bridge.list_prompt_languages.mockResolvedValue(["japanese", "chinese"]);
+      mountEditor();
+      await fireEvent.click(within(screen.getByRole("article", { name: /Paso 2/ })).getByRole("button", { name: "Opciones…" }));
+      await flush();
+      const dialog = screen.getByRole("dialog", { name: /Opciones: Translate/ });
+      await fireEvent.change(within(dialog).getByLabelText("Modelo"), { target: { value: "b.gguf" } });
+      await settle();
+      expect(lastValidated().steps[1].params.model).toBe("b.gguf");
+      expect(localStorage.getItem("translate_srt_local_config")).toBeNull();
+   });
+
+   it("guardar avisa si quedan errores y Guardar y ejecutar solo sigue si no hay", async () => {
+      bridge.save_pipeline_template.mockResolvedValue({ ok: true, issues: [] });
+      const { onLaunch } = mountEditor();
+      await settle();
+      await fireEvent.click(screen.getByRole("button", { name: "Guardar y ejecutar" }));
+      await flush();
+      expect(bridge.save_pipeline_template).toHaveBeenCalledTimes(1);
+      expect(onLaunch).toHaveBeenCalledTimes(1);
+
+      bridge.save_pipeline_template.mockResolvedValue({ ok: true, issues: [{ level: "error", message: "x" }] });
+      await fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+      await flush();
+      expect(screen.getByText("Guardado, con 1 error(es) por resolver.")).toBeTruthy();
+
+      bridge.save_pipeline_template.mockResolvedValue({ error: "forma inválida" });
+      await fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+      await flush();
+      expect(screen.getByRole("alert").textContent).toBe("forma inválida");
+   });
+});
+
+// ── Ejecutar ──────────────────────────────────────────────────────────────────
+
+const VOZ = ["C:/Obra/audios/noSe/01.mp3", "C:/Obra/audios/noSe/02.mp3"];
+
+function previewResult(overrides = {}) {
+   const files = overrides.voz ?? VOZ;
+   return {
+      sources: {
+         voz: { id: "voz", folder: "audios/noSe", files, error: null },
+         final: { id: "final", folder: "audios/se", files: ["C:/Obra/audios/se/01.mp3"], error: null },
+         imagenes: { id: "imagenes", folder: "images", files: ["C:/Obra/images/portada.png", "C:/Obra/images/extra.jpg"], error: null },
+      },
+      steps: {
+         transcribir: { inputs: { audio: files.length }, outputs: files.length, unmatched: [], will_skip: 1, empty: false },
+         traducir: { inputs: { subtitle: 2 }, outputs: 2, unmatched: [], will_skip: null, empty: false },
+         video: { inputs: { audio: 1, image: 2 }, outputs: 1, unmatched: [], will_skip: null, empty: false },
+         subtitulos: { inputs: { video: 1, subtitle: 2 }, outputs: 1, unmatched: ["02"], will_skip: null, empty: false },
+      },
+      issues: [{ level: "warning", step: "subtitulos", message: "«Incrustar subtítulos»: 1 archivo(s) sin pareja quedarán fuera: 02" }],
+   };
+}
+
+function mountLaunch() {
+   const onStarted = vi.fn();
+   render(PipelineLaunch, {
+      props: { template: forEditing(CATALOG.default_template), tools: TOOLS, goBack: vi.fn(), onEdit: vi.fn(), onStarted },
+   });
+   return { onStarted };
+}
+
+describe("PipelineLaunch", () => {
+   beforeEach(() => {
+      bridge.preview_pipeline.mockImplementation(async (t, base, overrides) => previewResult(overrides));
+   });
+
+   it("muestra qué toma cada fuente y qué hará cada paso", async () => {
+      mountLaunch();
+      await settle();
+      expect(bridge.preview_pipeline).toHaveBeenCalledWith(expect.objectContaining({ id: "asmr" }), "C:/Obra", {});
+      expect(screen.getAllByText("01.mp3", { selector: "span" })).toHaveLength(2); // voz y final
+      expect(screen.getByText(/1 ya hecho\(s\), se omitirán/)).toBeTruthy();
+      expect(screen.getByText("portada.png")).toBeTruthy(); // todas las imágenes del slideshow
+      expect(screen.getByText(/· 1 sin pareja/)).toBeTruthy();
+      expect(screen.getByText(/sin pareja quedarán fuera: 02/)).toBeTruthy();
+   });
+
+   it("desmarcar un archivo lo manda como selección manual de esa fuente", async () => {
+      mountLaunch();
+      await settle();
+      const box = screen.getAllByRole("checkbox")[1]; // 02.mp3 de la fuente voz
+      await fireEvent.click(box);
+      await settle();
+      expect(bridge.preview_pipeline.mock.calls.at(-1)[2]).toEqual({ voz: [VOZ[0]] });
+      // Sigue en la lista (desmarcado) para poder volver a marcarlo.
+      expect(screen.getAllByRole("checkbox")[1].checked).toBe(false);
+      await fireEvent.click(screen.getAllByRole("checkbox")[1]);
+      await settle();
+      expect(bridge.preview_pipeline.mock.calls.at(-1)[2]).toEqual({});
+   });
+
+   it("ejecuta con la plantilla, la carpeta, el título y la selección", async () => {
+      bridge.run_pipeline.mockResolvedValue({ run_id: "run-9" });
+      const { onStarted } = mountLaunch();
+      await settle();
+      await fireEvent.input(screen.getByLabelText("Título de la obra"), { target: { value: "Obra 1" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Ejecutar pipeline" }));
+      await flush();
+      const sent = bridge.run_pipeline.mock.calls[0][0];
+      expect(sent).toMatchObject({ base_folder: "C:/Obra", run_params: { raw_title: "Obra 1", raw_publisher_info: "" }, overrides: {} });
+      expect(sent.template.steps).toHaveLength(4);
+      expect(onStarted).toHaveBeenCalledWith("run-9");
+   });
+
+   it("con errores en la vista previa no se puede ejecutar; un rechazo del backend se muestra", async () => {
+      bridge.preview_pipeline.mockResolvedValue({ ...previewResult(), issues: [{ level: "error", message: "«Transcribe»: «Audios» no recibe ningún archivo." }] });
+      mountLaunch();
+      await settle();
+      expect(screen.getByRole("button", { name: "Ejecutar pipeline" }).disabled).toBe(true);
+      cleanup();
+
+      bridge.preview_pipeline.mockResolvedValue(previewResult());
+      bridge.run_pipeline.mockResolvedValue({ error: "Ya hay un pipeline en ejecución." });
+      mountLaunch();
+      await settle();
+      await fireEvent.click(screen.getByRole("button", { name: "Ejecutar pipeline" }));
+      await flush();
+      expect(screen.getByRole("alert").textContent).toBe("Ya hay un pipeline en ejecución.");
+   });
+
+   it("no ejecuta mientras otra tool o un pipeline están corriendo", async () => {
+      mountLaunch();
+      await settle();
+      progress.running = true;
+      await flush();
+      expect(screen.getByRole("button", { name: "Ejecutar pipeline" }).disabled).toBe(true);
+   });
+});
+
+// ── Ejecución ─────────────────────────────────────────────────────────────────
+
+describe("PipelineRunView", () => {
+   function liveRun(stepPatch = {}) {
+      const run = runSnapshot({ current_step: "transcribir" });
+      run.steps[0] = {
+         ...run.steps[0], state: "running", job_id: "pl-1-transcribir-1",
+         items: [
+            { key: "01", input: "a/01.mp3", output: "t/01.srt", state: "existed" },
+            { key: "02", input: "a/02.mp3", output: "t/02.srt", state: "pending" },
+         ],
+         ...stepPatch,
+      };
+      return run;
+   }
+
+   it("muestra el estado de cada paso, la matriz y el avance del paso en curso", async () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: liveRun() });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+      const steps = within(screen.getByRole("list", { name: "Pasos" })).getAllByRole("listitem");
+      expect(steps[0].textContent).toContain("En curso · 1/2");
+      expect(steps[1].textContent).toContain("Pendiente");
+      expect(screen.getByRole("button", { name: "Ver logs" })).toBeTruthy();
+      const rows = screen.getAllByRole("row");
+      expect(rows[1].textContent).toContain("01");
+      expect(within(rows[1]).getAllByRole("cell")[0].textContent.trim()).toBe("=");
+   });
+
+   it("cancelar pide cancelar el pipeline", async () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: liveRun() });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+      await fireEvent.click(screen.getByRole("button", { name: "Cancelar pipeline" }));
+      await flush();
+      expect(bridge.cancel_pipeline).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: "Cancelando..." }).disabled).toBe(true);
+   });
+
+   it("un fallo aparece como aviso; al terminar se puede reintentar", async () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: liveRun() });
+      emit("audiotools:pipeline:alert", { run_id: "run-1", step_id: "transcribir", step_label: "Transcribe", state: "failed", message: "CUDA out of memory" });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Transcribe: Falló");
+      expect(alert.textContent).toContain("CUDA out of memory");
+      expect(screen.queryByRole("button", { name: /Reintentar/ })).toBeNull(); // todavía corre
+
+      const finished = liveRun({ state: "failed", message: "CUDA out of memory" });
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: { ...finished, state: "failed", current_step: null } });
+      await flush();
+      bridge.resume_pipeline.mockResolvedValue({ run_id: "run-1" });
+      await fireEvent.click(screen.getByRole("button", { name: /Reintentar desde el primer paso sin terminar/ }));
+      await flush();
+      expect(bridge.resume_pipeline).toHaveBeenCalledWith("run-1");
+      expect(screen.queryByRole("alert")).toBeNull();
+   });
+
+   it("una ejecución guardada se puede mirar y reintentar aunque no esté en vivo", async () => {
+      const saved = runSnapshot({ run_id: "run-old", state: "partial" });
+      saved.steps[0].state = "partial";
+      bridge.resume_pipeline.mockResolvedValue({ error: "No se encontró esa ejecución." });
+      render(PipelineRunView, { props: { tools: TOOLS, run: saved, goBack: vi.fn() } });
+      await flush();
+      expect(screen.getByText(/Terminado a medias/)).toBeTruthy();
+      await fireEvent.click(screen.getByRole("button", { name: /Reintentar/ }));
+      await flush();
+      expect(screen.getByRole("alert").textContent).toBe("No se encontró esa ejecución.");
+   });
+});

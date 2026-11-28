@@ -402,7 +402,10 @@ class FakeClient:
         return {"job_id": "j1", "job_number": 7, "ws_path": "/ws/j1"}
 
     def upload_file(self, job_id, path, duration, on_slow=None):
-        pass
+        self.uploads = getattr(self, "uploads", []) + [path.name]
+
+    def reuse_file(self, job_id, sha256, filename, duration):
+        return None
 
     def listen(self, ws_path, on_message):
         FakeClient.script(on_message)
@@ -411,6 +414,9 @@ class FakeClient:
 
     def request_cancel(self):
         self.cancel_requested = True
+
+    def cancel_job(self, job_id):
+        self.released = getattr(self, "released", []) + [job_id]
 
 
 @pytest.fixture

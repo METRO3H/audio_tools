@@ -32,9 +32,11 @@
    <main class="flex flex-1 items-center justify-center px-8">
       <div class="flex w-full max-w-2xl items-stretch gap-6">
          <!-- Remoto -->
-         <div class="flex flex-1 flex-col gap-2">
+         <!-- El error va con posición absoluta debajo de la tarjeta: las dos tarjetas están centradas
+              en la pantalla, y un texto que apareciera en el flujo las movería. -->
+         <div class="relative flex flex-1 flex-col">
             <button
-               class="group flex flex-1 flex-col items-center justify-center gap-3
+               class="group relative flex flex-1 flex-col items-center justify-center gap-3
                   rounded-2xl border border-white/10 bg-white/5 p-8 text-center
                   transition-all duration-200 hover:border-white/20 hover:bg-white/10
                   hover:scale-[1.02] active:scale-[0.98] cursor-pointer
@@ -42,17 +44,20 @@
                onclick={target.selectRemote}
                disabled={target.checking}
             >
+               <!-- Mientras busca, el contenido se oculta (sin quitarlo) y el spinner va encima: la tarjeta
+                    conserva su alto. -->
+               <span class="text-3xl {target.checking ? 'invisible' : ''}">🌐</span>
+               <span class="text-sm font-semibold text-white tracking-wide {target.checking ? 'invisible' : ''}">{remoteTitle}</span>
+               <span class="text-xs text-white/50 leading-relaxed {target.checking ? 'invisible' : ''}">{remoteDescription}</span>
                {#if target.checking}
-                  <Spinner size={28} />
-                  <span class="text-xs text-white/40">Buscando mediador en la red...</span>
-               {:else}
-                  <span class="text-3xl">🌐</span>
-                  <span class="text-sm font-semibold text-white tracking-wide">{remoteTitle}</span>
-                  <span class="text-xs text-white/50 leading-relaxed">{remoteDescription}</span>
+                  <span class="absolute inset-0 flex flex-col items-center justify-center gap-3">
+                     <Spinner size={28} />
+                     <span class="text-xs text-white/40">Buscando mediador en la red...</span>
+                  </span>
                {/if}
             </button>
             {#if target.error}
-               <span role="alert" class="text-xs text-yellow-400 text-center">{target.error}</span>
+               <span role="alert" class="absolute inset-x-0 top-full mt-2 text-xs text-yellow-400 text-center">{target.error}</span>
             {/if}
          </div>
 

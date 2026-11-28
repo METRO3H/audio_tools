@@ -17,6 +17,9 @@ const VIEWS = {
    Merge: "merge",
    Diverge: "diverge",
    "Audio → Video": "audio_to_video",
+   "Optimizar imagen": "optimize_image",
+   "Incrustar subtítulos": "embed_subtitles",
+   Pipeline: "pipeline",
    Transcribe: "transcribe",
    Translate: "translate",
 };
@@ -44,11 +47,13 @@ describe("HomeView", () => {
 
       expect(toolNames(media)).toEqual(["Merge", "Diverge", "Audio → Video"]);
       expect(toolNames(models)).toEqual(["Transcribe", "Translate"]);
+      const image = screen.getByRole("region", { name: "Imagen y subtítulos" });
+      expect(toolNames(image)).toEqual(["Optimizar imagen", "Incrustar subtítulos"]);
    });
 
    it("cada grupo es una grilla con una columna por herramienta: ninguna card queda sola en su fila", () => {
       render(HomeView, { navigate: vi.fn() });
-      for (const name of ["Audio y video", "Transcripción y traducción"]) {
+      for (const name of ["Audio y video", "Imagen y subtítulos", "Transcripción y traducción", "Automatización"]) {
          const list = within(screen.getByRole("region", { name })).getByRole("list");
          const tools = within(list).getAllByRole("button").length;
          expect(list.className).toContain("grid");

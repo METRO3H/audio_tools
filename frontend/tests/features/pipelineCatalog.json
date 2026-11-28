@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "tools": [
+    {
+      "id": "optimize_image",
+      "label": "Optimizar imagen",
+      "inputs": [
+        {
+          "name": "image",
+          "label": "Imagen",
+          "kind": "image",
+          "many": true,
+          "required": true,
+          "formats": null
+        }
+      ],
+      "output": {
+        "name": "image",
+        "label": "Imagen optimizada",
+        "kind": "image",
+        "many": true,
+        "required": true,
+        "formats": null
+      },
+      "remote": null,
+      "run_params": []
+    },
+    {
+      "id": "audio_to_video",
+      "label": "Audio → Video",
+      "inputs": [
+        {
+          "name": "audio",
+          "label": "Audios",
+          "kind": "audio",
+          "many": true,
+          "required": true,
+          "formats": null
+        },
+        {
+          "name": "image",
+          "label": "Imagen de fondo",
+          "kind": "image",
+          "many": false,
+          "required": false,
+          "formats": null
+        }
+      ],
+      "output": {
+        "name": "video",
+        "label": "Videos",
+        "kind": "video",
+        "many": true,
+        "required": true,
+        "formats": null
+      },
+      "remote": null,
+      "run_params": []
+    },
+    {
+      "id": "transcribe",
+      "label": "Transcribe",
+      "inputs": [
+        {
+          "name": "audio",
+          "label": "Audios",
+          "kind": "audio",
+          "many": true,
+          "required": true,
+          "formats": null
+        }
+      ],
+      "output": {
+        "name": "subtitle",
+        "label": "Transcripciones",
+        "kind": "subtitle",
+        "many": true,
+        "required": true,
+        "formats": null
+      },
+      "remote": "whisper",
+      "run_params": []
+    },
+    {
+      "id": "translate",
+      "label": "Translate (.srt)",
+      "inputs": [
+        {
+          "name": "subtitle",
+          "label": "Subtítulos .srt",
+          "kind": "subtitle",
+          "many": true,
+          "required": true,
+          "formats": [
+            "srt"
+          ]
+        }
+      ],
+      "output": {
+        "name": "subtitle",
+        "label": "Subtítulos traducidos",
+        "kind": "subtitle",
+        "many": true,
+        "required": true,
+        "formats": null
+      },
+      "remote": "translation",
+      "run_params": [
+        "raw_title",
+        "raw_publisher_info"
+      ]
+    },
+    {
+      "id": "embed_subtitles",
+      "label": "Incrustar subtítulos",
+      "inputs": [
+        {
+          "name": "video",
+          "label": "Videos",
+          "kind": "video",
+          "many": true,
+          "required": true,
+          "formats": null
+        },
+        {
+          "name": "subtitle",
+          "label": "Subtítulos",
+          "kind": "subtitle",
+          "many": true,
+          "required": true,
+          "formats": [
+            "srt",
+            "vtt"
+          ]
+        }
+      ],
+      "output": {
+        "name": "video",
+        "label": "Videos con subtítulos",
+        "kind": "video",
+        "many": true,
+        "required": true,
+        "formats": null
+      },
+      "remote": null,
+      "run_params": []
+    }
+  ],
+  "default_template": {
+    "schema_version": 1,
+    "id": "asmr",
+    "name": "ASMR: transcribir, traducir y video con subtítulos",
+    "sources": [
+      {
+        "id": "voz",
+        "label": "Audios voz (sin SFX)",
+        "kind": "audio",
+        "rule": "voice"
+      },
+      {
+        "id": "final",
+        "label": "Audios final (con SFX)",
+        "kind": "audio",
+        "rule": "final"
+      },
+      {
+        "id": "imagenes",
+        "label": "Imágenes",
+        "kind": "image",
+        "rule": "all"
+      }
+    ],
+    "steps": [
+      {
+        "id": "transcribir",
+        "tool": "transcribe",
+        "label": "",
+        "target": "local",
+        "on_existing": "skip",
+        "inputs": {
+          "audio": "source:voz"
+        },
+        "params": {
+          "model_size": "large-v3",
+          "device": "cuda",
+          "compute_type": "int8_float16",
+          "beam_size": 5,
+          "language": "ja",
+          "vad_filter": true,
+          "condition_on_previous_text": false,
+          "word_timestamps": true,
+          "output_format": "srt",
+          "initial_prompt": "",
+          "output_subfolder": null
+        },
+        "ui": {}
+      },
+      {
+        "id": "traducir",
+        "tool": "translate",
+        "label": "",
+        "target": "local",
+        "on_existing": "skip",
+        "inputs": {
+          "subtitle": "step:transcribir"
+        },
+        "params": {
+          "source_language": "japanese",
+          "output_subfolder": "english",
+          "model": "",
+          "n_gpu_layers": 20,
+          "n_ctx": 4096,
+          "temperature": 0.3
+        },
+        "ui": {}
+      },
+      {
+        "id": "video",
+        "tool": "audio_to_video",
+        "label": "",
+        "target": "local",
+        "on_existing": "skip",
+        "inputs": {
+          "audio": "source:final",
+          "image": "source:imagenes"
+        },
+        "params": {
+          "encoder": null,
+          "crf": 23,
+          "preset": null,
+          "copy_audio": true,
+          "background_mode": "slideshow",
+          "fps": 30,
+          "resolution": "1920x1080",
+          "slide_seconds": 20.0,
+          "transition_seconds": 1.5,
+          "motion": true,
+          "fit": "blur"
+        },
+        "ui": {}
+      },
+      {
+        "id": "subtitulos",
+        "tool": "embed_subtitles",
+        "label": "",
+        "target": "local",
+        "on_existing": "skip",
+        "inputs": {
+          "video": "step:video",
+          "subtitle": "step:traducir"
+        },
+        "params": {
+          "language": "eng",
+          "output_subfolder": "subtitled"
+        },
+        "ui": {}
+      }
+    ]
+  }
+}

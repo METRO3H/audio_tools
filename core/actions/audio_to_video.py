@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from core.actions import slideshow
 from core.filenames import SAFE_PATH_LIMIT, utf16_len
 from core.jobs import FfmpegCommand
 from core.models import AudioToVideoConfig, AudioToVideoOptions
@@ -11,6 +12,7 @@ from core.video_encoding import ENCODERS  # noqa: F401 - se re-exporta: api.py y
 
 OUTPUT_SUBFOLDER = "videos"
 OUTPUT_EXTENSION = ".mp4"
+SLIDESHOW_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,9 @@ class AudioToVideoPlan:
 
     output_dir: Path
     files: list[AudioToVideoItem]
+    # Fondo slideshow: las imágenes y cuánto dura el clip que se repite (ver core/actions/slideshow.py).
+    slideshow_images: tuple[Path, ...] = ()
+    slideshow_loop: float | None = None
 
     @property
     def total_duration(self) -> float:
@@ -56,6 +61,11 @@ class AudioToVideoPlan:
                 for f in self.files
             ],
             "total_duration": self.total_duration,
+            "slideshow": (
+                {"images": [str(p) for p in self.slideshow_images], "loop_duration": self.slideshow_loop}
+                if self.slideshow_images
+                else None
+            ),
         }
 
 
@@ -84,6 +94,11 @@ def resolve_audio_to_video(
         raise ValueError(f"La carpeta base no existe: {config.base_folder}")
     if config.background_image is not None and not config.background_image.is_file():
         raise ValueError(f"No se encontró la imagen de fondo: {config.background_image}")
+    for image in config.background_images:
+        if image.suffix.lower() not in SLIDESHOW_IMAGE_EXTS:
+            raise ValueError(f"«{image.name}» no es una imagen compatible para el slideshow.")
+        if not image.is_file():
+            raise ValueError(f"No se encontró la imagen «{image.name}».")
     for path in config.input_files:
         if not path.is_file():
             raise ValueError(f"No se encontró el archivo «{path.name}».")
@@ -137,10 +152,44 @@ class AudioToVideoAction:
 
             items.append(AudioToVideoItem(i, path, duration, output, output.exists()))
 
+        if config.slideshow:
+            loop = slideshow.loop_duration(len(config.background_images), config.slide_seconds, config.transition_seconds)
+            return AudioToVideoPlan(output_dir, items, tuple(config.background_images), loop)
         return AudioToVideoPlan(output_dir, items)
+
+    def build_slideshow(
+        self, config: AudioToVideoConfig, plan: AudioToVideoPlan, workdir: Path
+    ) -> tuple[FfmpegCommand, list[FfmpegCommand]]:
+        """
+        Fondo slideshow: (el comando que genera el clip en loop dentro de `workdir`, un comando por
+        audio que repite ese clip y le pone el audio sin recodificar el video). No toca el disco.
+        """
+        loop = workdir / "slideshow_loop.mp4"
+        prepare = FfmpegCommand(
+            args=slideshow.build_loop_args(
+                list(plan.slideshow_images), loop, config.resolution, config.fps,
+                config.slide_seconds, config.transition_seconds, config.motion, config.fit,
+                self._video_codec_args(config, still=False),
+            ),
+            duration=plan.slideshow_loop,
+            output=loop,
+            label="slideshow",
+        )
+        commands = [
+            FfmpegCommand(
+                args=slideshow.build_mux_args(loop, item.path, item.output, config.copy_audio),
+                duration=item.duration,
+                output=item.output,
+                label=item.name,
+            )
+            for item in plan.files
+        ]
+        return prepare, commands
 
     def build_commands(self, config: AudioToVideoConfig, plan: AudioToVideoPlan) -> list[FfmpegCommand]:
         """Un comando por audio. No toca el disco: quien ejecuta crea la carpeta de salida."""
+        if config.slideshow:
+            raise ValueError("Con fondo slideshow se usa build_slideshow.")
         return [
             FfmpegCommand(
                 args=self._build_args(item.path, config, item.output),
@@ -171,13 +220,7 @@ class AudioToVideoAction:
             ]
             video_filter = []
 
-        if config.encoder == "nvidia":
-            quality_args = ["-cq", str(config.crf), "-tune", "hq"]
-        elif config.encoder in ("amd", "intel"):
-            quality_args = ["-qp", str(config.crf)]
-        else:
-            tune         = ["-tune", "stillimage"] if config.background_image else []
-            quality_args = ["-crf", str(config.crf), *tune]
+        quality_args = self._quality_args(config, still=bool(config.background_image))
 
         # libx264 conserva el formato de píxel de la imagen (un PNG sale en 4:4:4, un perfil poco
         # compatible): se fuerza 4:2:0. Los encoders por hardware ya negocian su propio formato.
@@ -200,3 +243,19 @@ class AudioToVideoAction:
             "-shortest",
             str(output),
         ]
+
+    @staticmethod
+    def _quality_args(config: AudioToVideoConfig, still: bool) -> list[str]:
+        if config.encoder == "nvidia":
+            return ["-cq", str(config.crf), "-tune", "hq"]
+        if config.encoder in ("amd", "intel"):
+            return ["-qp", str(config.crf)]
+        tune = ["-tune", "stillimage"] if still else []
+        return ["-crf", str(config.crf), *tune]
+
+    def _video_codec_args(self, config: AudioToVideoConfig, still: bool) -> list[str]:
+        """Codec, formato de píxel, calidad y preset del encoder elegido (para el clip del slideshow)."""
+        encoder = ENCODERS.get(config.encoder, "libx264")
+        pix_fmt = ["-pix_fmt", "yuv420p"] if config.encoder == "cpu" else []
+        preset = ["-preset", config.preset] if config.preset else []
+        return ["-c:v", encoder, *pix_fmt, *self._quality_args(config, still), *preset]

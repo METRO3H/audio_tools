@@ -59,6 +59,21 @@ from core.translation.chapters_action import ChaptersAction, ChaptersPlan
 from core.translation.translate_action import TranslateAction, TranslatePlan
 
 
+def _run_before_done(before_done: Callable[[], None] | None, events: JobEvents) -> None:
+    """
+    `before_done` corre justo ANTES del `done` (a diferencia de `on_finished`, que va después):
+    api.py lo usa para cerrar la sesión con el mediador, así quien espera el `done` (el pipeline,
+    que arranca enseguida el paso siguiente) ya lo encuentra libre. Un fallo al cerrar no debe
+    impedir que el `done` llegue.
+    """
+    if before_done is None:
+        return
+    try:
+        before_done()
+    except Exception as exc:  # noqa: BLE001
+        events.log(f"[aviso] No se pudo cerrar la sesión con el mediador: {describe_error(exc)}")
+
+
 def resolve_translate_chapters(opts: ChaptersOptions, get_chapters) -> ChaptersPlan:
     """
     Resuelve las opciones de Chapters a un plan (los capítulos de cada archivo, leídos pero sin
@@ -79,6 +94,7 @@ def run_translate_chapters_job(
     events: JobEvents,
     emit: Emit,
     on_finished: Callable[[], None] | None = None,
+    before_done: Callable[[], None] | None = None,
 ) -> None:
     """
     Arranca runner.translate_queue (en su propio hilo). A diferencia de run_translate_job (SRT),
@@ -126,6 +142,7 @@ def run_translate_chapters_job(
                     for path, rows in results
                 ],
             })
+        _run_before_done(before_done, events)
         events.done(success, cancelled=cancelled)
         if on_finished is not None:
             on_finished()
@@ -173,6 +190,7 @@ def run_translate_job(
     events: JobEvents,
     emit: Emit,
     on_finished: Callable[[], None] | None = None,
+    before_done: Callable[[], None] | None = None,
 ) -> None:
     """
     Emite `start` y arranca `runner.run_queue` (en su propio hilo, ver TranslateRunner). Retorna
@@ -238,6 +256,7 @@ def run_translate_job(
 
     def on_queue_done(succeeded: int, queue_total: int, cancelled: bool) -> None:
         success = succeeded > 0 and not cancelled
+        _run_before_done(before_done, events)
         events.done(success, cancelled=cancelled, elapsed=time.time() - queue_started_at)
         if on_finished is not None:
             on_finished()
@@ -291,6 +310,7 @@ def run_translate_filenames_job(
     events: JobEvents,
     emit: Emit,
     on_finished: Callable[[], None] | None = None,
+    before_done: Callable[[], None] | None = None,
 ) -> None:
     """
     A diferencia de run_translate_job/run_translate_chapters_job, FilenameTranslateRunner.
@@ -340,13 +360,16 @@ def run_translate_filenames_job(
                 on_translate_stream=on_translate_stream,
             )
             if runner.cancelled:
+                _run_before_done(before_done, events)
                 events.done(False, cancelled=True)
             else:
                 emit("audiotools:translation:preview_ready", {"job_id": events.job_id, "files": result})
+                _run_before_done(before_done, events)
                 events.done(True)
         except Exception as exc:
             message = describe_error(exc)
             events.log(f"[error] {message}")
+            _run_before_done(before_done, events)
             events.done(False, error=message)
         finally:
             if on_finished is not None:

@@ -12,12 +12,16 @@
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import ExecutionModeGate from "@shared/components/ExecutionModeGate.svelte";
    import FileList from "@shared/components/FileList.svelte";
-   import Modal from "@shared/ui/Modal.svelte";
-   import Field from "@shared/ui/Field.svelte";
-   import Select from "@shared/ui/Select.svelte";
-   import SegmentedControl from "@shared/ui/SegmentedControl.svelte";
-   import SwitchField from "@shared/ui/SwitchField.svelte";
    import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
+   import SwitchField from "@shared/ui/SwitchField.svelte";
+   import TranscribeOptionsFields from "./TranscribeOptionsFields.svelte";
+   import {
+      TRANSCRIBE_DEFAULT_CFG,
+      planCfg,
+      resolveInitialPrompt,
+      resolveTranscribe,
+      transcribeBackendOptions,
+   } from "./transcribeOptions.js";
 
    let { goHome } = $props();
 
@@ -27,87 +31,33 @@
    const target = useExecutionTarget({ check: () => bridge.check_remote_server() });
 
    // ── Preferencias que se recuerdan entre sesiones ─────────────────────────────
-   // `null` = "el valor por defecto del backend" (core/transcription/options.py): solo se guarda lo
-   // que el USUARIO elige, así que un valor recordado nunca queda atrapado por haber sido el
-   // defecto de otra época (p. ej. el prompt de config.py). Lo guardado que ya no sirva se
-   // resuelve más abajo sin tocar lo guardado.
-   // `outputSubfolder: ""` = "la carpeta del idioma".
-   const cfg = persisted("transcribe_config", {
-      modelSize: null,
-      device: null,
-      computeType: null,
-      beamSize: null,
-      language: null,
-      vadFilter: null,
-      conditionOnPrev: null,
-      wordTimestamps: null,
-      initialPrompt: null,
-      outputFormat: null,
-      outputSubfolder: "",
-   });
+   // Qué se guarda y cómo se resuelve contra lo que sabe el backend: ver transcribeOptions.js
+   // (lo comparte con los pasos del Pipeline).
+   const cfg = persisted("transcribe_config", { ...TRANSCRIBE_DEFAULT_CFG });
+
+   // Omitir los audios que ya tienen transcripción: es lo que permite retomar un lote que se cortó
+   // (cada .srt se escribe apenas llega). Va aparte de transcribe_config porque no es una opción
+   // de whisper (los pasos del Pipeline tienen su propio "si ya existe"). Por defecto, activado en
+   // remoto —donde un corte es más probable— y no en local, como siempre.
+   const resume = persisted("transcribe_resume", { skipExistingRemote: true, skipExistingLocal: false });
+   const skipKey = $derived(target.mode === "remote" ? "skipExistingRemote" : "skipExistingLocal");
 
    // Lo que el backend sabe hacer (modelos, dispositivos, idiomas...) y sus valores por defecto.
    const caps = $derived(appConfig.transcription);
-   const defaults = $derived(caps.defaults);
-
-   // Nombres de carpeta que versiones anteriores guardaban como "la del idioma".
-   const LEGACY_DEFAULT_FOLDERS = ["default", "ja", "zh", "auto", "korean", "spanish", "english", "japanese", "chinese"];
 
    // ── Valores efectivos ────────────────────────────────────────────────────────
 
-   const isBool = (value, fallback) => (typeof value === "boolean" ? value : fallback);
-
-   const device = $derived(caps.devices.includes(cfg.device) ? cfg.device : defaults.device);
-   const computeOptions = $derived(caps.compute_types[device] ?? []);
-   // El compute type guardado vale solo para los dispositivos que lo admiten: al pasar a CPU se
-   // usa uno de CPU, y al volver a CUDA reaparece el que había.
-   const computeType = $derived(
-      computeOptions.includes(cfg.computeType)
-         ? cfg.computeType
-         : computeOptions.includes(defaults.compute_type)
-           ? defaults.compute_type
-           : (computeOptions[0] ?? ""),
+   // Sin el prompt (planCfg): escribirlo no debe volver a pedir el plan.
+   const eff = $derived(
+      resolveTranscribe(planCfg(cfg), caps, {
+         remote: target.mode === "remote",
+         remoteModels: target.mode === "remote" && target.remote ? target.remote.models : null,
+      }),
    );
-   const beamSize = $derived(caps.beam_sizes.includes(cfg.beamSize) ? cfg.beamSize : defaults.beam_size);
-   const outputFormat = $derived(caps.output_formats.includes(cfg.outputFormat) ? cfg.outputFormat : defaults.output_format);
-   const vadFilter = $derived(isBool(cfg.vadFilter, defaults.vad_filter));
-   const conditionOnPrev = $derived(isBool(cfg.conditionOnPrev, defaults.condition_on_previous_text));
-   const wordTimestamps = $derived(isBool(cfg.wordTimestamps, defaults.word_timestamps));
-   const initialPrompt = $derived(typeof cfg.initialPrompt === "string" ? cfg.initialPrompt : (defaults.initial_prompt ?? ""));
-
-   // Idioma: el guardado puede ser el código (ja) o, en versiones viejas, el nombre (chinese).
-   const language = $derived(
-      (
-         caps.languages.find((l) => l.code === cfg.language) ??
-         caps.languages.find((l) => l.label === cfg.language) ??
-         caps.languages.find((l) => l.code === defaults.language)
-      )?.code ?? "",
-   );
-   const languageLabel = $derived(caps.languages.find((l) => l.code === language)?.label ?? "");
-
-   // Subcarpeta que escribió el usuario ("" = la del idioma).
-   const subfolderInput = $derived(LEGACY_DEFAULT_FOLDERS.includes(cfg.outputSubfolder) ? "" : cfg.outputSubfolder);
-
-   // Modelo: con un mediador remoto, el de su lista (sin tocar lo guardado para el uso local).
-   const modelOptions = $derived(target.mode === "remote" && target.remote ? target.remote.models : caps.model_sizes);
-   const modelSize = $derived(
-      target.mode === "remote"
-         ? modelOptions.includes(cfg.modelSize)
-            ? cfg.modelSize
-            : (modelOptions[0] ?? "")
-         : caps.model_sizes.includes(cfg.modelSize)
-           ? cfg.modelSize
-           : defaults.model_size,
-   );
-
-   function changeLanguage(code) {
-      cfg.language = code;
-      cfg.outputSubfolder = ""; // al cambiar el idioma, la carpeta vuelve a ser la suya
-   }
+   const modelSize = $derived(eff.modelSize);
+   const initialPrompt = $derived(resolveInitialPrompt(cfg, caps));
 
    // ── Archivos ─────────────────────────────────────────────────────────────────
-
-   let showAdditionalOptions = $state(false);
 
    // Los audios con los que se va a trabajar: se detectan en la carpeta base (./audios/parts o
    // ./audios) o se eligen a mano.
@@ -136,16 +86,7 @@
       return {
          file_paths: fileInfos.map((f) => f.path),
          base_folder: appConfig.baseFolder,
-         model_size: modelSize,
-         device,
-         compute_type: computeType,
-         beam_size: beamSize,
-         language,
-         vad_filter: vadFilter,
-         condition_on_previous_text: conditionOnPrev,
-         word_timestamps: wordTimestamps,
-         output_format: outputFormat,
-         output_subfolder: subfolderInput.trim() || null,
+         ...transcribeBackendOptions(eff),
          target: target.target,
          durations: fileInfos.map((f) => (f.duration_seconds > 0 ? f.duration_seconds : null)),
       };
@@ -157,12 +98,18 @@
    const planError = $derived(planState.error);
    const planPending = $derived(planState.pending);
 
-   const overwrites = $derived((plan?.files ?? []).filter((f) => f.exists).map((f) => f.output_name));
+   const skipExisting = $derived(!!resume[skipKey]);
+   const existing = $derived((plan?.files ?? []).filter((f) => f.exists).map((f) => f.output_name));
+   // Lo que de verdad se va a transcribir (sin los ya hechos, si se omiten).
+   const runFiles = $derived((plan?.files ?? []).filter((f) => !(skipExisting && f.exists)));
+   const allDone = $derived(!!plan && plan.files.length > 0 && runFiles.length === 0);
 
-   // Filas de ProcessingView.
+   // Filas de ProcessingView: las de la corrida en curso (los índices de los eventos son los de
+   // esa lista, no los del plan completo).
+   let runningFiles = $state([]);
    const processingFiles = $derived.by(() => {
       const sizeByPath = new Map(fileInfos.map((f) => [f.path, f.size_mb]));
-      return (plan?.files ?? []).map((f) => ({
+      return runningFiles.map((f) => ({
          name: f.name,
          size_mb: sizeByPath.get(f.path) ?? 0,
          duration_seconds: f.duration,
@@ -171,17 +118,21 @@
    });
 
    // No se ejecuta con una consulta de plan en vuelo: el plan que se ve podría no ser el último.
-   const canRun = $derived(!!plan && !planPending && !progress.running);
-
-   // ── Derivados de presentación ────────────────────────────────────────────────
-
-   const outputHint = $derived(`transcriptions/${subfolderInput.trim() || languageLabel}/`);
+   const canRun = $derived(!!plan && !planPending && !progress.running && runFiles.length > 0);
 
    // ── Ejecutar ─────────────────────────────────────────────────────────────────
 
    async function run() {
       if (!canRun) return;
-      await job.start({ ...planOptions, initial_prompt: initialPrompt });
+      const keep = new Set(runFiles.map((f) => f.path));
+      const indices = planOptions.file_paths.map((p, i) => (keep.has(p) ? i : -1)).filter((i) => i >= 0);
+      runningFiles = runFiles;
+      await job.start({
+         ...planOptions,
+         file_paths: indices.map((i) => planOptions.file_paths[i]),
+         durations: indices.map((i) => planOptions.durations[i]),
+         initial_prompt: initialPrompt,
+      });
    }
 </script>
 
@@ -233,139 +184,19 @@
                emptyText={appConfig.baseFolder ? "No se encontraron audios" : "Selecciona una carpeta base primero"}
             />
 
-            <!-- Fila 1: dispositivo -->
-            <Field
-               label="Device"
-               help="CUDA usa la GPU NVIDIA para acelerar la transcripción. CPU es más lento pero funciona en cualquier máquina."
-            >
-               <SegmentedControl
-                  label="Device"
-                  fill
-                  size="sm"
-                  value={device}
-                  options={caps.devices.map((d) => ({ value: d, label: d.toUpperCase() }))}
-                  onchange={(d) => (cfg.device = d)}
-               />
-            </Field>
+            <TranscribeOptionsFields
+               {cfg}
+               {caps}
+               remote={target.mode === "remote"}
+               remoteModels={target.mode === "remote" && target.remote ? target.remote.models : null}
+               showOutputHint={!!appConfig.baseFolder}
+            />
 
-            <!-- Fila 2: modelo, idioma y compute type -->
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-               <Field
-                  label="Modelo"
-                  for="transcribe-model"
-                  class="min-w-0"
-                  help="Modelos más grandes suelen ser más precisos, pero consumen más memoria y tardan más."
-               >
-                  <Select
-                     id="transcribe-model"
-                     value={modelSize}
-                     options={modelOptions}
-                     onchange={(v) => (cfg.modelSize = v)}
-                     disabled={target.mode === "remote" && modelOptions.length === 0}
-                  />
-                  {#if target.mode === "remote" && modelOptions.length === 0}
-                     <span class="text-xs text-yellow-400">No hay modelos disponibles en este mediador.</span>
-                  {/if}
-               </Field>
-
-               <Field
-                  label="Idioma"
-                  for="transcribe-language"
-                  class="min-w-0"
-                  help="Selecciona el idioma del audio para mejorar la precisión y velocidad de la transcripción."
-               >
-                  <Select
-                     id="transcribe-language"
-                     value={language}
-                     options={caps.languages.map((l) => ({ value: l.code, label: l.label }))}
-                     onchange={changeLanguage}
-                  />
-               </Field>
-
-               <Field
-                  label="Compute type"
-                  for="transcribe-compute-type"
-                  class="min-w-0"
-                  help="Controla la precisión numérica y el uso de memoria del modelo."
-               >
-                  <Select
-                     id="transcribe-compute-type"
-                     value={computeType}
-                     options={computeOptions}
-                     onchange={(v) => (cfg.computeType = v)}
-                  />
-               </Field>
-            </div>
-
-            <!-- Fila 3: beam size, formato y subcarpeta -->
-            <div class="grid grid-cols-1 gap-4 border-t border-white/5 pt-4 sm:grid-cols-3">
-               <Field
-                  label="Beam size"
-                  for="beam-size"
-                  class="min-w-0"
-                  help="Número de hipótesis que el modelo evalúa en paralelo. Un valor más alto puede mejorar el resultado, pero es más lento."
-               >
-                  <Select
-                     id="beam-size"
-                     value={beamSize}
-                     options={caps.beam_sizes}
-                     onchange={(v) => (cfg.beamSize = Number(v))}
-                  />
-               </Field>
-
-               <Field
-                  label="Formato de salida"
-                  for="transcribe-output-format"
-                  class="min-w-0"
-                  help="SRT es el formato estándar para subtítulos. VTT es compatible con HTML5 y TXT exporta solo el texto."
-               >
-                  <Select
-                     id="transcribe-output-format"
-                     value={outputFormat}
-                     options={caps.output_formats.map((fmt) => ({ value: fmt, label: "." + fmt }))}
-                     onchange={(v) => (cfg.outputFormat = v)}
-                  />
-               </Field>
-
-               <Field
-                  label="Subcarpeta de salida"
-                  for="subfolder"
-                  class="min-w-0"
-                  help="Los archivos se guardan en ./transcriptions/[subcarpeta]. Al cambiar el idioma, esta se actualiza al nombre correspondiente; también puedes editarla manualmente."
-               >
-                  <input
-                     id="subfolder"
-                     type="text"
-                     value={subfolderInput}
-                     oninput={(event) => (cfg.outputSubfolder = event.currentTarget.value)}
-                     placeholder={languageLabel}
-                     class="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/20 outline-none transition-colors focus:border-indigo-500/50"
-                  />
-                  <!-- Línea reservada aunque no haya carpeta base: así no empuja lo de abajo al elegirla. -->
-                  <span class="min-h-4 truncate text-xs text-white/20">{appConfig.baseFolder ? `→ ${outputHint}` : ""}</span>
-               </Field>
-            </div>
-
-            <!-- Opciones adicionales (estilo link sutil) -->
-            <button
-               type="button"
-               class="self-start text-xs text-white/40 hover:text-white/70 transition-colors cursor-pointer"
-               onclick={() => (showAdditionalOptions = true)}
-            >
-               Opciones adicionales
-            </button>
-
-            <!-- Estado del plan -->
-            {#if overwrites.length}
-               <span class="text-xs text-yellow-400 break-words">
-                  Ya existen y se sobrescribirán: {overwrites.slice(0, 3).join(", ")}{overwrites.length > 3
-                     ? ` y ${overwrites.length - 3} más`
-                     : ""}
-               </span>
-            {/if}
-            {#if planError}
-               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
-            {/if}
+            <SwitchField
+               bind:checked={resume[skipKey]}
+               label="Omitir los ya transcritos"
+               help="Los audios que ya tienen su transcripción en la carpeta de salida no se vuelven a procesar: sirve para retomar un lote que se cortó."
+            />
 
             <!-- Ejecutar -->
             <button
@@ -377,78 +208,25 @@
             >
                Ejecutar transcripción
             </button>
+
+            <!-- Lo que llega con el plan va DEBAJO del botón: así, al aparecer, no mueve nada de arriba. -->
+            <!-- Estado del plan -->
+            {#if allDone}
+               <span class="text-xs text-emerald-400 break-words">
+                  Todos los audios ya tienen su transcripción: no queda nada por hacer.
+               </span>
+            {:else if existing.length}
+               <span class="text-xs {skipExisting ? 'text-white/40' : 'text-yellow-400'} break-words">
+                  Ya existen y {skipExisting ? "se omitirán" : "se sobrescribirán"}: {existing.slice(0, 3).join(", ")}{existing.length >
+                  3
+                     ? ` y ${existing.length - 3} más`
+                     : ""}
+               </span>
+            {/if}
+            {#if planError}
+               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
+            {/if}
          </div>
       </main>
    </div>
-
-   {#if showAdditionalOptions}
-      <Modal
-         onClose={() => (showAdditionalOptions = false)}
-         size="xl"
-         height="max-85"
-         labelledby="additional-options-title"
-         class="gap-4 overflow-y-auto"
-      >
-         <header class="flex shrink-0 items-center justify-between gap-3">
-            <div class="flex flex-col gap-1">
-               <h2 id="additional-options-title" class="text-sm font-semibold text-white">Opciones adicionales</h2>
-               <p class="text-xs text-white/35">Parámetros avanzados de la transcripción.</p>
-            </div>
-            <button
-               type="button"
-               class="rounded-md px-2 py-1 text-white/40 transition-colors hover:text-white cursor-pointer"
-               aria-label="Cerrar"
-               onclick={() => (showAdditionalOptions = false)}
-            >
-               ✕
-            </button>
-         </header>
-
-         <SwitchField
-            checked={vadFilter}
-            onchange={(value) => (cfg.vadFilter = value)}
-            label="VAD filter"
-            help="Detecta y omite los silencios del audio antes de transcribir. Puede ayudar especialmente en audios con pausas largas."
-         />
-
-         <SwitchField
-            checked={conditionOnPrev}
-            onchange={(value) => (cfg.conditionOnPrev = value)}
-            label="Condition on previous text"
-            help="Usa el texto transcrito anteriormente como contexto para el siguiente segmento. Puede mejorar la coherencia, pero también causar alucinaciones en audios largos."
-         />
-
-         <SwitchField
-            checked={wordTimestamps}
-            onchange={(value) => (cfg.wordTimestamps = value)}
-            label="Word timestamps"
-            help="Calcula timestamps más precisos a nivel de palabra."
-         />
-
-         <Field
-            label="Initial prompt"
-            for="transcribe-initial-prompt"
-            help="Texto inicial que guía el estilo de transcripción. Puede influir en el idioma, la puntuación y el formato. El valor predeterminado se configura en config.py."
-         >
-            <textarea
-               id="transcribe-initial-prompt"
-               value={initialPrompt}
-               oninput={(event) => (cfg.initialPrompt = event.currentTarget.value)}
-               rows="4"
-               placeholder="Sin prompt..."
-               class="resize-y rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-xs text-white placeholder-white/20 outline-none transition-colors focus:border-indigo-500/50"
-            ></textarea>
-         </Field>
-
-         <footer class="flex justify-end border-t border-white/5 pt-3">
-            <button
-               type="button"
-               class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500 cursor-pointer"
-               onclick={() => (showAdditionalOptions = false)}
-            >
-               Listo
-            </button>
-         </footer>
-      </Modal>
-   {/if}
 {/if}

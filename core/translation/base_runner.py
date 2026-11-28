@@ -31,6 +31,7 @@ class BaseTranslationRunner:
 
     def cancel(self) -> None:
         self._cancelled = True
+        self._manager.cancel()
 
     @property
     def cancelled(self) -> bool:

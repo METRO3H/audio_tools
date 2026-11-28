@@ -1,4 +1,4 @@
-import { render, screen, cleanup, fireEvent } from "@testing-library/svelte";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 
@@ -101,6 +101,7 @@ beforeEach(() => {
    appConfig.mediaExtensions = { audio: [".mp3", ".wav"], video: [".mp4"] };
    bridge.get_file_info.mockImplementation(async (p) => ({ name: p.split("/").pop(), size_mb: 7, duration_seconds: 120 }));
    bridge.plan_audio_to_video.mockImplementation(async (options) => planFor(options));
+   bridge.scan_images.mockResolvedValue({ files: [], error: "No existe la carpeta ./images" });
 });
 afterEach(() => {
    cleanup();
@@ -520,5 +521,83 @@ describe("AudioToVideoView: selectores (SegmentedControl)", () => {
       await flush();
       await openOptions();
       expect(screen.queryByLabelText("Resolución (fondo negro)")).toBeNull();
+   });
+});
+
+describe("AudioToVideoView: fondo slideshow", () => {
+   const IMAGES = ["C:/Proj/images/a.png", "C:/Proj/images/b.jpg"];
+
+   async function slideshowWithImages() {
+      await mount();
+      bridge.pick_folder.mockResolvedValue("C:/Proj");
+      bridge.scan_audio_parts_or_audios.mockResolvedValue({ files: PATHS, source: "./audios", error: null });
+      bridge.scan_images_folder.mockResolvedValue(null);
+      bridge.scan_images.mockResolvedValue({ files: IMAGES, error: null });
+      await fireEvent.click(screen.getByText("C:/Proj").closest("button"));
+      await flush();
+      await flush();
+      await fireEvent.click(within(screen.getByRole("group", { name: "Fondo" })).getByRole("button", { name: "Slideshow" }));
+      await flush();
+   }
+
+   it("elegir la carpeta lista todas las imágenes de ./images sin optimizarlas", async () => {
+      await slideshowWithImages();
+      expect(bridge.scan_images).toHaveBeenCalledWith("C:/Proj");
+      expect(screen.getByText("a.png")).toBeTruthy();
+      expect(screen.getByText("✓ 2 imagen(es) para el slideshow")).toBeTruthy();
+   });
+
+   it("el plan lleva las imágenes, las opciones del slideshow, 30 fps y 1080p sin tocar los del fondo fijo", async () => {
+      await slideshowWithImages();
+      await settle();
+      expect(bridge.plan_audio_to_video.mock.calls.at(-1)[0]).toMatchObject({
+         background_image: null,
+         background_images: IMAGES,
+         background_mode: "slideshow",
+         slide_seconds: 20,
+         transition_seconds: 1.5,
+         motion: true,
+         fit: "blur",
+         fps: 30,
+         resolution: "1920x1080",
+      });
+      // En slideshow solo se ofrecen los fps con los que el movimiento se ve suave.
+      const fps = within(screen.getByRole("group", { name: "FPS" })).getAllByRole("button").map((b) => b.textContent.trim());
+      expect(fps).toEqual(["24", "30", "60"]);
+      await fireEvent.click(screen.getByRole("button", { name: "24" }));
+      await settle();
+      expect(savedConfig()).toMatchObject({ slideFps: 24, fps: 1, backgroundMode: "slideshow" });
+   });
+
+   it("cambiar los segundos, el encaje y el movimiento viaja al plan", async () => {
+      await slideshowWithImages();
+      await fireEvent.input(screen.getByLabelText("Segundos por imagen"), { target: { value: "30" } });
+      await fireEvent.change(screen.getByLabelText("Encaje"), { target: { value: "crop" } });
+      await fireEvent.click(screen.getByRole("switch", { name: "Movimiento sutil" }));
+      await settle();
+      expect(bridge.plan_audio_to_video.mock.calls.at(-1)[0]).toMatchObject({ slide_seconds: 30, fit: "crop", motion: false });
+   });
+
+   it("un fundido demasiado largo avisa y no planifica", async () => {
+      await slideshowWithImages();
+      await settle();
+      bridge.plan_audio_to_video.mockClear();
+      await fireEvent.input(screen.getByLabelText("Fundido (s)"), { target: { value: "10" } });
+      await settle();
+      expect(screen.getByRole("alert").textContent).toContain("menos de la mitad");
+      expect(bridge.plan_audio_to_video).not.toHaveBeenCalled();
+      expect(runButton().disabled).toBe(true);
+   });
+
+   it("sin imágenes no hay plan; volver a imagen fija recupera el plan de siempre", async () => {
+      await mount();
+      await pickFiles();
+      await fireEvent.click(within(screen.getByRole("group", { name: "Fondo" })).getByRole("button", { name: "Slideshow" }));
+      await settle();
+      expect(runButton().disabled).toBe(true);
+      await fireEvent.click(within(screen.getByRole("group", { name: "Fondo" })).getByRole("button", { name: "Imagen fija" }));
+      await settle();
+      expect(bridge.plan_audio_to_video.mock.calls.at(-1)[0]).not.toHaveProperty("background_mode");
+      expect(bridge.plan_audio_to_video.mock.calls.at(-1)[0].fps).toBe(1);
    });
 });

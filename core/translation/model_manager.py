@@ -268,6 +268,24 @@ class ModelManager:
         with self._lock:
             return self._backend.is_loaded()
 
+    def set_progress(self, progress: dict | None) -> None:
+        """
+        Qué se está traduciendo (p. ej. {"label": "a.srt · bloque 4/20", "file": 1, "files": 3,
+        "block": 4, "blocks": 20}). Solo lo usa un backend que lo sepa mostrar (el remoto se lo
+        manda al mediador para su barra de progreso); el local lo ignora. Sin lock a propósito:
+        es un dato informativo que puede cambiar mientras otra llamada está en curso.
+        """
+        setter = getattr(self._backend, "set_progress", None)
+        if setter is not None:
+            setter(progress)
+
+    def cancel(self) -> None:
+        """Avisa al backend que se canceló (el remoto deja de esperar para reconectar). Sin lock:
+        se llama desde otro hilo justamente mientras una llamada lo tiene tomado."""
+        cancel = getattr(self._backend, "cancel", None)
+        if cancel is not None:
+            cancel()
+
     def get_vram_snapshot(self) -> VramSnapshot | None:
         """
         Snapshot de VRAM tras la carga — de ESTA maquina si el backend
@@ -671,6 +689,11 @@ class ModelManager:
         last_emit = time.monotonic()
 
         for chunk in stream:
+            if chunk.get("reset"):
+                # El backend remoto se reconectó y repite la llamada desde cero (ver
+                # core/translation/remote_backend.py): lo recibido hasta acá se descarta.
+                text, tokens, lines_done = "", 0, 0
+                continue
             delta = chunk["choices"][0]["delta"].get("content", "")
             if not delta:
                 continue

@@ -8,6 +8,10 @@
    import MergeView from "@merge/MergeView.svelte";
    import DivergeView from "@diverge/DivergeView.svelte";
    import AudioToVideoView from "@audio-to-video/AudioToVideoView.svelte";
+   import OptimizeImageView from "@optimize-image/OptimizeImageView.svelte";
+   import EmbedSubtitlesView from "@embed-subtitles/EmbedSubtitlesView.svelte";
+   import PipelineView from "@pipeline/PipelineView.svelte";
+   import { pipelineState } from "@pipeline/pipelineState.svelte.js";
    import TranscribeView from "@transcribe/TranscribeView.svelte";
    import ConfirmModal from "@shared/ui/ConfirmModal.svelte";
    import TranslateView from "@translate/TranslateView.svelte";
@@ -32,7 +36,7 @@
          showCloseWarn = true;
       };
       const onKeydown = (e) => {
-         if (e.altKey && e.key === "F4" && progress.running) {
+         if (e.altKey && e.key === "F4" && busy()) {
             e.preventDefault();
             showCloseWarn = true;
          }
@@ -54,8 +58,14 @@
       viewKey++;
    }
 
+   // Hay algo corriendo: un job de una tool o un pipeline (entre dos pasos no hay job, pero el
+   // pipeline sigue en curso).
+   function busy() {
+      return progress.running || pipelineState.running;
+   }
+
    function goHome() {
-      if (progress.running) {
+      if (busy()) {
          showExitWarn = true;
          return;
       }
@@ -127,6 +137,18 @@
    {:else if currentView === "audio_to_video"}
       {#key viewKey}
          <AudioToVideoView {goHome} />
+      {/key}
+   {:else if currentView === "optimize_image"}
+      {#key viewKey}
+         <OptimizeImageView {goHome} />
+      {/key}
+   {:else if currentView === "pipeline"}
+      {#key viewKey}
+         <PipelineView {goHome} />
+      {/key}
+   {:else if currentView === "embed_subtitles"}
+      {#key viewKey}
+         <EmbedSubtitlesView {goHome} />
       {/key}
    {:else if currentView === "transcribe"}
       {#key viewKey}

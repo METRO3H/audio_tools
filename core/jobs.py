@@ -233,6 +233,82 @@ def run_ffmpeg_commands(runner, commands: list[FfmpegCommand], events: JobEvents
     )
 
 
+# Parte del avance global que se le asigna al comando previo de run_ffmpeg_prepared: generar el
+# clip del slideshow es lo lento; repetirlo en cada video (sin recodificar) es casi instantáneo.
+PREPARE_SHARE = 0.8
+
+
+def run_ffmpeg_prepared(
+    runner,
+    prepare: FfmpegCommand,
+    commands: list[FfmpegCommand],
+    events: JobEvents,
+    cleanup=None,
+) -> None:
+    """
+    Emite `start` (total = len(commands): el comando previo no es un elemento) y ejecuta primero
+    `prepare` y después `commands` en orden, todo en el hilo del runner. Retorna de inmediato.
+
+    Mientras corre `prepare`, `progress` avanza de 0 a PREPARE_SHARE con file_index 0 y
+    file_progress 0 (ningún elemento empezó). Después, la misma semántica que run_ffmpeg_commands
+    escalada al resto. `cleanup()` se llama siempre antes del `done` (p. ej. borrar el clip temporal);
+    si falla, el job termina igual.
+    """
+    if not commands:
+        raise ValueError("No hay nada que procesar.")
+
+    total = len(commands)
+    share = PREPARE_SHARE
+
+    def finish(success: bool) -> None:
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:  # noqa: BLE001 - done debe emitirse pase lo que pase
+                pass
+        events.done(success, cancelled=job_cancelled(runner, success))
+
+    state = {"current": 0}
+
+    def on_progress(value: float) -> None:
+        current = state["current"]
+        events.progress(share + (1 - share) * (current + value) / total, current, value, current, total)
+
+    def on_file_start(index: int) -> None:
+        state["current"] = index
+        events.progress(share + (1 - share) * index / total, index, 0, index, total)
+
+    def on_file_done(index: int) -> None:
+        events.progress(share + (1 - share) * (index + 1) / total, index, 1, index + 1, total)
+
+    def after_prepare(success: bool) -> None:
+        # run_sequential vuelve a poner en falso la marca de cancelado: si se canceló justo al
+        # terminar el comando previo, hay que verlo ahora o los videos se harían igual.
+        if not success or getattr(runner, "was_cancelled", False):
+            finish(False)
+            return
+        events.log("[slideshow] Clip listo; armando cada video...")
+        runner.run_sequential(
+            args_list=[c.args for c in commands],
+            on_log=events.log,
+            on_done=finish,
+            on_progress=on_progress,
+            on_file_start=on_file_start,
+            on_file_done=on_file_done,
+            durations=[c.duration for c in commands],
+        )
+
+    events.start(total)
+    events.log(f"[{prepare.label or 'preparar'}] Generando...")
+    runner.run(
+        args=prepare.args,
+        on_log=events.log,
+        on_done=after_prepare,
+        on_progress=lambda value: events.progress(share * value, 0, 0, 0, total),
+        duration=prepare.duration,
+    )
+
+
 def locate_progress(durations: list[float], value: float) -> tuple[int, float, int]:
     """
     Un comando único (Merge) procesa varios elementos seguidos. Dado el avance global

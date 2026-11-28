@@ -6,17 +6,16 @@
    import { persisted } from "@shared/state/persisted.svelte.js";
    import { usePlan } from "@shared/state/usePlan.svelte.js";
    import { useFileSelection } from "@shared/state/useFileSelection.svelte.js";
-   import Spinner from "@shared/ui/Spinner.svelte";
-   import Field from "@shared/ui/Field.svelte";
-   import Select from "@shared/ui/Select.svelte";
-   import Modal from "@shared/ui/Modal.svelte";
    import HoverCard from "@shared/ui/HoverCard.svelte";
-   import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
+   import Field from "@shared/ui/Field.svelte";
    import SegmentedControl from "@shared/ui/SegmentedControl.svelte";
+   import BaseFolderPicker from "@shared/components/BaseFolderPicker.svelte";
    import ProcessingView from "@shared/components/ProcessingView.svelte";
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import FileList from "@shared/components/FileList.svelte";
    import { basename } from "@shared/utils.js";
+   import AudioToVideoOptionsFields from "./AudioToVideoOptionsFields.svelte";
+   import { A2V_DEFAULT_CFG, BACKGROUND_MODES, audioToVideoBackendOptions, resolveAudioToVideo } from "./audioToVideoOptions.js";
    let { goHome } = $props();
 
    const job = useToolRun("run_audio_to_video");
@@ -42,20 +41,20 @@
 
    const fileInfos = $derived(selection.files);
 
+   // Fondo slideshow: todas las imágenes de ./images (las originales: el video las reescala), o las
+   // que se elijan a mano, en orden alfabético.
+   const slides = useFileSelection({
+      scan: (folder) => bridge.scan_images(folder),
+      pick: () => bridge.pick_files(["*.jpg", "*.jpeg", "*.png", "*.webp"], appConfig.baseFolder, "image"),
+      emptyHint: "No se encontraron imágenes en ./images",
+      formatDetected: (n) => `✓ ${n} imagen(es) para el slideshow`,
+   });
+
    // Preferencias que se recuerdan entre sesiones. `encoder: null` = "el mejor disponible":
    // solo se guarda un encoder cuando el USUARIO lo elige, y uno guardado se respeta al montar
    // (la detección ya no lo pisa). Lo guardado que no sirva (config manipulada, GPU que ya no
    // está) se resuelve más abajo sin tocar lo guardado.
-   const cfg = persisted("audio_to_video_config", {
-      encoder: null,
-      fps: 1,
-      crf: 23,
-      preset: "medium",
-      resolution: "1280x720",
-      copyAudio: true,
-   });
-
-   let showAdditionalOptions = $state(false);
+   const cfg = persisted("audio_to_video_config", { ...A2V_DEFAULT_CFG });
 
    // Lo que el backend sabe codificar (encoders, presets, fps, resoluciones).
    const caps = $derived(appConfig.videoEncoding);
@@ -80,30 +79,14 @@
          });
    });
 
-   const isAvailable = (id) => availableEncoders[id] === true;
-
-   // ── Valores efectivos ────────────────────────────────────────────────────────
-
-   // Encoder: el guardado si sigue disponible; si no, el mejor disponible. Mientras se detecta
-   // se muestra lo guardado (y no se puede ejecutar): así nunca "salta" de uno a otro al abrir.
-   const encoder = $derived.by(() => {
-      const saved = caps.encoders.some((e) => e.id === cfg.encoder) ? cfg.encoder : null;
-      if (detectingEncoders) return saved ?? "cpu";
-      if (saved && isAvailable(saved)) return saved;
-      return caps.encoder_priority.find(isAvailable) ?? "cpu";
-   });
-
-   const presetOptions = $derived(caps.presets[encoder] ?? []);
-   // Un preset de otro encoder (p4 con CPU) no vale: se usa el de por defecto del encoder.
-   const preset = $derived(presetOptions.includes(cfg.preset) ? cfg.preset : (caps.default_presets[encoder] ?? ""));
-   const fps = $derived(caps.fps.includes(cfg.fps) ? cfg.fps : (caps.fps[0] ?? 1));
-   const resolution = $derived(caps.resolutions.includes(cfg.resolution) ? cfg.resolution : (caps.resolutions[0] ?? "1280x720"));
-   const crf = $derived(Math.min(caps.quality_range[1], Math.max(caps.quality_range[0], cfg.crf)));
+   // Valores efectivos (ver audioToVideoOptions.js, que comparte con los pasos del Pipeline).
+   const eff = $derived(resolveAudioToVideo(cfg, caps, { available: availableEncoders, detecting: detectingEncoders }));
+   const resolution = $derived(eff.resolution);
 
    // ── Carga ────────────────────────────────────────────────────────────────────
 
    async function loadAll(folder) {
-      await Promise.all([selection.loadFromFolder(folder), loadImage(folder)]);
+      await Promise.all([selection.loadFromFolder(folder), loadImage(folder), slides.loadFromFolder(folder)]);
    }
 
    // Si se cambia de carpeta mientras una búsqueda sigue en curso, solo cuenta la última.
@@ -145,16 +128,13 @@
    // videos que ya existen.
    const planOptions = $derived.by(() => {
       if (!fileInfos.length || !appConfig.baseFolder || !caps.encoders.length) return null;
+      if (eff.slideshow && (!slides.files.length || eff.slideshowProblem)) return null;
       return {
          file_paths: fileInfos.map((f) => f.path),
          base_folder: appConfig.baseFolder,
-         background_image: imageInfo?.path ?? null,
-         encoder,
-         fps,
-         crf,
-         preset,
-         resolution,
-         copy_audio: cfg.copyAudio,
+         background_image: eff.slideshow ? null : (imageInfo?.path ?? null),
+         ...(eff.slideshow ? { background_images: slides.files.map((f) => f.path) } : {}),
+         ...audioToVideoBackendOptions(eff),
          durations: fileInfos.map((f) => (f.duration_seconds > 0 ? f.duration_seconds : null)),
       };
    });
@@ -219,7 +199,13 @@
                emptyText={appConfig.baseFolder ? "No se encontraron audios" : "Selecciona una carpeta base primero"}
             />
 
+            <Field label="Fondo" help="Imagen fija: una imagen quieta (o negro). Slideshow: todas las imágenes de ./images pasan con un fundido y un movimiento sutil, en ciclo.">
+               <SegmentedControl label="Fondo" size="sm" fill value={cfg.backgroundMode} options={BACKGROUND_MODES}
+                  onchange={(m) => (cfg.backgroundMode = m)} />
+            </Field>
+
             <!-- Imagen de fondo -->
+            {#if !eff.slideshow}
             <div class="flex flex-col gap-1.5">
                <div class="flex items-center justify-between">
                   <span class="flex items-center gap-1.5 text-xs text-white/40">
@@ -263,62 +249,32 @@
                   </div>
                {/if}
             </div>
+            {:else}
+               <FileList
+                  label="Imágenes del slideshow"
+                  height="fixed"
+                  fileInfos={slides.files}
+                  autoHint={slides.hint}
+                  loading={slides.loading}
+                  onPickFiles={slides.pickFiles}
+                  onRemove={slides.remove}
+                  emptyText={appConfig.baseFolder ? "No se encontraron imágenes en ./images" : "Selecciona una carpeta base primero"}
+               />
+            {/if}
 
-            <!-- Codificación -->
-            <div class="flex flex-col gap-4 border-t border-white/5 pt-4">
-               <Field label="Encoder" help="Las opciones por GPU (NVIDIA, AMD, Intel) son mucho más rápidas; solo se habilitan las que esta PC tiene. CPU funciona siempre.">
-                  {#if detectingEncoders}
-                     <div class="flex items-center gap-2">
-                        <Spinner size={12} color="text-white/30" duration="1s" />
-                        <span class="text-xs text-white/20">Detectando...</span>
-                     </div>
-                  {/if}
-                  <SegmentedControl
-                     label="Encoder"
-                     size="sm"
-                     wrap
-                     value={encoder}
-                     options={caps.encoders.map((e) => ({ value: e.id, label: e.label, disabled: !isAvailable(e.id) }))}
-                     onchange={(id) => (cfg.encoder = id)}
-                  />
-                  {#if detectError}
-                     <span role="alert" class="text-xs text-yellow-400">{detectError}</span>
-                  {/if}
-               </Field>
-
-               <Field label="FPS" help="Cuadros por segundo del video. Con una imagen fija, 1 fps basta y genera archivos más chicos.">
-                  <SegmentedControl
-                     label="FPS"
-                     size="sm"
-                     value={fps}
-                     options={caps.fps.map((f) => ({ value: f, label: String(f) }))}
-                     onchange={(f) => (cfg.fps = f)}
-                  />
-               </Field>
-            </div>
-
-            <button
-               type="button"
-               class="self-start text-xs text-white/40 transition-colors hover:text-white/70"
-               onclick={() => (showAdditionalOptions = true)}
-            >
-               Opciones adicionales
-            </button>
+            <AudioToVideoOptionsFields
+               {cfg}
+               {caps}
+               available={availableEncoders}
+               detecting={detectingEncoders}
+               {detectError}
+               hasImage={!!imageInfo}
+               showModeSelector={false}
+            />
 
             <!-- Salida: lo que dice el plan -->
             <!-- Línea reservada aunque no haya plan todavía: así no empuja el botón al llegar. -->
             <span class="min-h-4 truncate text-xs text-white/20">{plan ? `→ ${plan.output_dir}` : ""}</span>
-            {#if overwrites.length}
-               <span class="text-xs text-yellow-400 break-words">
-                  Ya existen y se sobrescribirán: {overwrites.slice(0, 3).join(", ")}{overwrites.length > 3
-                     ? ` y ${overwrites.length - 3} más`
-                     : ""}
-               </span>
-            {/if}
-            {#if planError}
-               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
-            {/if}
-
             <!-- Botón -->
             <button
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium
@@ -329,96 +285,19 @@
             >
                Ejecutar Audio → Video
             </button>
+
+            <!-- Lo que llega con el plan va DEBAJO del botón: así, al aparecer, no mueve nada de arriba. -->
+            {#if overwrites.length}
+               <span class="text-xs text-yellow-400 break-words">
+                  Ya existen y se sobrescribirán: {overwrites.slice(0, 3).join(", ")}{overwrites.length > 3
+                     ? ` y ${overwrites.length - 3} más`
+                     : ""}
+               </span>
+            {/if}
+            {#if planError}
+               <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
+            {/if}
          </div>
       </main>
    </div>
-
-   {#if showAdditionalOptions}
-      <Modal
-         onClose={() => (showAdditionalOptions = false)}
-         size="xl"
-         height="max-85"
-         labelledby="a2v-options-title"
-         class="gap-5 overflow-y-auto"
-      >
-         <header class="flex shrink-0 items-center justify-between gap-3">
-            <div class="flex flex-col gap-1">
-               <h2 id="a2v-options-title" class="text-sm font-semibold text-white">Opciones adicionales</h2>
-               <p class="text-xs text-white/35">Calidad, velocidad y audio del video.</p>
-            </div>
-            <button
-               type="button"
-               class="rounded-md px-2 py-1 text-white/40 transition-colors hover:text-white"
-               aria-label="Cerrar"
-               onclick={() => (showAdditionalOptions = false)}
-            >
-               ✕
-            </button>
-         </header>
-
-         <Field label="Calidad (CRF)" for="crf" help="Menor es mejor calidad y archivo más grande. 23 es un buen equilibrio.">
-            <input
-               id="crf"
-               type="range"
-               value={crf}
-               oninput={(e) => (cfg.crf = Number(e.currentTarget.value))}
-               min={caps.quality_range[0]}
-               max={caps.quality_range[1]}
-               step="1"
-               class="w-full accent-indigo-500"
-            />
-            <div class="flex justify-between text-xs text-white/20">
-               <span>{caps.quality_range[0]} (mejor)</span>
-               <span class="text-white/50">{crf}</span>
-               <span>{caps.quality_range[1]} (peor)</span>
-            </div>
-         </Field>
-
-         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Preset" for="a2v-preset" class="min-w-0" help="Velocidad de codificación del encoder elegido. Más lento comprime mejor.">
-               <Select id="a2v-preset" value={preset} options={presetOptions} onchange={(p) => (cfg.preset = p)} />
-            </Field>
-
-            {#if !imageInfo}
-               <Field
-                  label="Resolución (fondo negro)"
-                  for="a2v-resolution"
-                  class="min-w-0"
-                  help="Solo aplica sin imagen: con imagen se usa su tamaño."
-               >
-                  <Select
-                     id="a2v-resolution"
-                     value={resolution}
-                     options={caps.resolutions.map((r) => ({ value: r, label: r.replace("x", "×") }))}
-                     onchange={(r) => (cfg.resolution = r)}
-                  />
-               </Field>
-            {/if}
-         </div>
-
-         <Field label="Audio" help="Copy mantiene el audio original sin pérdida; AAC lo recodifica (útil si el original no es compatible con MP4).">
-            <SegmentedControl
-               label="Audio"
-               size="sm"
-               fill
-               value={cfg.copyAudio}
-               options={[
-                  { value: true, label: "Copy (sin re-encodear)" },
-                  { value: false, label: "AAC 192k" },
-               ]}
-               onchange={(copy) => (cfg.copyAudio = copy)}
-            />
-         </Field>
-
-         <footer class="flex justify-end border-t border-white/5 pt-3">
-            <button
-               type="button"
-               class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
-               onclick={() => (showAdditionalOptions = false)}
-            >
-               Listo
-            </button>
-         </footer>
-      </Modal>
-   {/if}
 {/if}

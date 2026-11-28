@@ -8,6 +8,9 @@
       "@merge/*": ["./src/features/merge/*"],
       "@diverge/*": ["./src/features/diverge/*"],
       "@audio-to-video/*": ["./src/features/audio-to-video/*"],
+      "@optimize-image/*": ["./src/features/optimize-image/*"],
+      "@embed-subtitles/*": ["./src/features/embed-subtitles/*"],
+      "@pipeline/*": ["./src/features/pipeline/*"],
       "@transcribe/*": ["./src/features/transcribe/*"],
       "@translate/*": ["./src/features/translate/*"]
     },

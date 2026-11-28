@@ -53,6 +53,25 @@
          ],
       },
       {
+         id: "image_subtitles",
+         title: "Imagen y subtítulos",
+         columns: "sm:grid-cols-2",
+         tools: [
+            {
+               id: "optimize_image",
+               title: "Optimizar imagen",
+               description: "Reduce el peso de imágenes grandes para usarlas de fondo.",
+               icon: "🖼️",
+            },
+            {
+               id: "embed_subtitles",
+               title: "Incrustar subtítulos",
+               description: "Agrega subtítulos .srt a tus videos como pista soft, sin recodificar.",
+               icon: "💬",
+            },
+         ],
+      },
+      {
          id: "models",
          title: "Transcripción y traducción",
          columns: "sm:grid-cols-2",
@@ -68,6 +87,19 @@
                title: "Translate",
                description: "Traduce subtítulos, capítulos y nombres de archivo con un LLM local.",
                icon: "🌐",
+            },
+         ],
+      },
+      {
+         id: "automation",
+         title: "Automatización",
+         columns: "sm:grid-cols-1",
+         tools: [
+            {
+               id: "pipeline",
+               title: "Pipeline",
+               description: "Encadena varias tools sobre una carpeta: transcribir, traducir, video y subtítulos de una vez.",
+               icon: "⛓️",
             },
          ],
       },

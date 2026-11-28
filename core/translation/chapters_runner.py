@@ -92,6 +92,7 @@ class ChaptersTranslateRunner(BaseTranslationRunner):
             if raw_publisher_info.strip():
                 phase("Generando work info...")
                 log("Generando work info del publisher (chapters)...")
+                self._manager.set_progress({"label": "work info"})
                 work_info = self._manager.generate_text(
                     prompts.get_shared_prompt("work_info_extraction"),
                     raw_publisher_info.strip(),
@@ -120,6 +121,9 @@ class ChaptersTranslateRunner(BaseTranslationRunner):
                 phase(f"Traduciendo {len(chapters)} títulos de «{path.name}»...")
                 log(f"Traduciendo {len(chapters)} títulos de capítulo de «{path.name}»...")
                 titles = [ch["title"] for ch in chapters]
+                self._manager.set_progress({
+                    "label": f"capítulos de {path.name}", "file": idx + 1, "files": total,
+                })
                 translated_titles = self._manager.translate_texts(
                     titles, system_prompt, temperature=temperature, on_retry_log=log,
                 )
