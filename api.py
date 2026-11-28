@@ -64,6 +64,7 @@ from core.transcription.transcribe_action import TranscribeAction
 from core.transcription.whisper_runner import WhisperRunner
 from core.ffmpeg_runner import FFmpegRunner
 from core import formats, video_encoding
+from core.ui_state import UiStateStore
 from core.jobs import (
     JobEvents,
     describe_error,
@@ -175,6 +176,7 @@ class AudioToolsAPI:
         # excluyentes en esta ventana), así que un solo slot alcanza.
         self._active_remote_runner = None
         self._encoder_probe = video_encoding.EncoderProbe(config.FFMPEG_BIN)
+        self._ui_state = UiStateStore(config.UI_STATE_FILE)
 
     def set_window(self, window: webview.Window) -> None:
         """Llamado desde main.py una vez que la ventana está lista."""
@@ -194,6 +196,17 @@ class AudioToolsAPI:
             "video_encoding": video_encoding.as_config(),
             "transcription": whisper_options.as_config(config.TRANSCRIBE_INITIAL_PROMPT),
         }
+
+    def get_ui_state(self) -> dict:
+        """Las preferencias de la interfaz guardadas (opciones de cada tool), por clave."""
+        return self._ui_state.load()
+
+    def save_ui_state(self, key: str, value: dict, seq: int | None = None) -> bool:
+        """
+        Guarda las preferencias de una tool. `seq` crece con cada guardado del frontend: uno que
+        llegue tarde se descarta (devuelve False). Una clave o valor inválido lanza ValueError.
+        """
+        return self._ui_state.save(key, value, seq)
 
     def get_duration(self, file_path: str) -> float:
         """Devuelve la duración en segundos de un archivo de audio/video."""

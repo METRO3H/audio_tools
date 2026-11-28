@@ -23,6 +23,7 @@
  */
 
 import { bridge } from "@shared/services/bridge.svelte.js";
+import { persistentConfig } from "@shared/services/persistentConfig.js";
 
 // ── Estado ─────────────────────────────────────────────────────────────────────
 
@@ -52,7 +53,9 @@ export const appConfig = $state({
    loaded: false,
 
    async init() {
-      const cfg = await bridge.get_config();
+      // Las preferencias guardadas (user_data/ui_state.json) se cargan junto con la config y
+      // antes de `loaded`: App no muestra ninguna tool hasta entonces, así persisted() las ve.
+      const [cfg] = await Promise.all([bridge.get_config(), persistentConfig.loadFromBackend()]);
       this.baseFolder = cfg.default_base_folder;
       this.defaultBaseFolder = cfg.default_base_folder;
       this.mediaExtensions = cfg.media_extensions ?? { audio: [], video: [] };

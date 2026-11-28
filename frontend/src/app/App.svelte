@@ -108,7 +108,9 @@
 {/if}
 
 <div class="h-screen w-screen overflow-hidden bg-zinc-950 text-white select-none">
-   {#if !bridgeReady.value}
+   <!-- Hasta tener la config y las preferencias guardadas no se monta ninguna vista: una tool que
+        se abriera antes leería sus opciones por defecto en lugar de las de la última vez. -->
+   {#if !bridgeReady.value || !appConfig.loaded}
       <div class="flex h-full items-center justify-center">
          <span class="text-white/20 text-sm tracking-widest uppercase">Cargando...</span>
       </div>

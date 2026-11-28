@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const getConfig = vi.fn();
+const getUiState = vi.fn();
 vi.mock("@shared/services/bridge.svelte.js", () => ({
-   bridge: { get_config: (...a) => getConfig(...a) },
+   bridge: { get_config: (...a) => getConfig(...a), get_ui_state: (...a) => getUiState(...a), save_ui_state: vi.fn() },
 }));
 
 const { appConfig } = await import("@shared/state/config.svelte.js");
@@ -19,6 +20,8 @@ const EMPTY_VIDEO = {
 
 beforeEach(() => {
    getConfig.mockReset();
+   getUiState.mockReset().mockResolvedValue({});
+   localStorage.clear();
    appConfig.baseFolder = "";
    appConfig.defaultBaseFolder = "";
    appConfig.mediaExtensions = { audio: [], video: [] };
@@ -82,5 +85,22 @@ describe("carpeta base", () => {
 
       appConfig.resetBaseFolder();
       expect(appConfig.baseFolder).toBe("C:\\media");
+   });
+});
+
+describe("appConfig.init: preferencias guardadas", () => {
+   it("no marca loaded hasta tener en localStorage las preferencias de la sesión anterior", async () => {
+      getConfig.mockResolvedValue({ default_base_folder: "C:/Proj" });
+      let release;
+      getUiState.mockReturnValue(new Promise((r) => (release = r)));
+
+      const init = appConfig.init();
+      await Promise.resolve();
+      expect(appConfig.loaded).toBe(false);
+
+      release({ merge_config: { outputFormat: "flac" } });
+      await init;
+      expect(appConfig.loaded).toBe(true);
+      expect(JSON.parse(localStorage.getItem("merge_config"))).toEqual({ outputFormat: "flac" });
    });
 });

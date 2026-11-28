@@ -49,6 +49,9 @@ TRANSLATION_MIN_ENGLISH_CONFIDENCE = 0.05
 
 TRANSLATION_STATS_DB      = ROOT_DIR / "stats" / "translation_stats.db"
 
+# Preferencias de la interfaz (las opciones de cada tool): sobreviven al cerrar la app.
+UI_STATE_FILE = ROOT_DIR / "user_data" / "ui_state.json"
+
 # ── Traductor offline de respaldo ────────────────────────────────────────
 # Ultima instancia para lineas que sobreviven a los reintentos del LLM sin
 # traducirse de verdad (ver core/translation/fallback_translator.py para

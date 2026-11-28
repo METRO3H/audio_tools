@@ -55,6 +55,9 @@ exports/
 
 stats/
 
+# Preferencias de la interfaz de quien usa la app (config.UI_STATE_FILE)
+user_data/
+
 node_modules/
 
 # ── Assets pesados ────────────────────────────────────────────────────────────
