@@ -46,6 +46,16 @@ describe("HomeView", () => {
       expect(toolNames(models)).toEqual(["Transcribe", "Translate"]);
    });
 
+   it("cada grupo es una grilla con una columna por herramienta: ninguna card queda sola en su fila", () => {
+      render(HomeView, { navigate: vi.fn() });
+      for (const name of ["Audio y video", "Transcripción y traducción"]) {
+         const list = within(screen.getByRole("region", { name })).getByRole("list");
+         const tools = within(list).getAllByRole("button").length;
+         expect(list.className).toContain("grid");
+         expect(list.className).toContain(`sm:grid-cols-${tools}`);
+      }
+   });
+
    it.each(Object.entries(VIEWS))("la fila %s navega a la vista %s", async (title, view) => {
       const navigate = vi.fn();
       render(HomeView, { navigate });

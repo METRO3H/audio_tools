@@ -9,7 +9,7 @@
     *   navigate  function(view) — callback para cambiar de vista
     */
 
-   import ToolRow from "@shared/components/ToolRow.svelte";
+   import ToolCard from "@shared/components/ToolCard.svelte";
    import { appConfig } from "@shared/state/config.svelte.js";
    import { bridge } from "@shared/services/bridge.svelte.js";
 
@@ -24,11 +24,13 @@
 
    // ── Herramientas disponibles ────────────────────────────────────────────────
    // El `id` de cada tool es la vista a la que navega App.svelte: no cambiarlo.
+   // `columns`: las del grupo en pantallas anchas (una por tool, así ninguna card queda sola en su fila).
 
    const groups = [
       {
          id: "media",
          title: "Audio y video",
+         columns: "sm:grid-cols-3",
          tools: [
             {
                id: "merge",
@@ -53,6 +55,7 @@
       {
          id: "models",
          title: "Transcripción y traducción",
+         columns: "sm:grid-cols-2",
          tools: [
             {
                id: "transcribe",
@@ -91,19 +94,16 @@
    </header>
 
    <main class="flex-1 overflow-y-auto px-8 py-10">
-      <div class="mx-auto flex max-w-2xl flex-col gap-8">
+      <div class="mx-auto flex max-w-3xl flex-col gap-8">
          {#each groups as group (group.id)}
-            <section class="flex flex-col gap-2" aria-labelledby="home-group-{group.id}">
+            <section class="flex flex-col gap-3" aria-labelledby="home-group-{group.id}">
                <h2 id="home-group-{group.id}" class="px-1 text-xs font-medium text-white/40">
                   {group.title}
                </h2>
-               <ul
-                  class="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10
-                     bg-white/[0.02]"
-               >
+               <ul class="grid grid-cols-1 gap-3 {group.columns}">
                   {#each group.tools as tool (tool.id)}
                      <li>
-                        <ToolRow
+                        <ToolCard
                            title={tool.title}
                            description={tool.description}
                            icon={tool.icon}
