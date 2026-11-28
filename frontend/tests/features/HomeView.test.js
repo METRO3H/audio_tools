@@ -51,6 +51,12 @@ describe("HomeView", () => {
       expect(toolNames(image)).toEqual(["Optimizar imagen", "Incrustar subtítulos"]);
    });
 
+   it("el Pipeline va arriba del todo, antes que las tools sueltas", () => {
+      render(HomeView, { navigate: vi.fn() });
+      const titles = screen.getAllByRole("region").map((r) => r.getAttribute("aria-labelledby") && within(r).getByRole("heading").textContent.trim());
+      expect(titles).toEqual(["Automatización", "Audio y video", "Imagen y subtítulos", "Transcripción y traducción"]);
+   });
+
    it("cada grupo es una grilla con una columna por herramienta: ninguna card queda sola en su fila", () => {
       render(HomeView, { navigate: vi.fn() });
       for (const name of ["Audio y video", "Imagen y subtítulos", "Transcripción y traducción", "Automatización"]) {

@@ -25,8 +25,22 @@
    // ── Herramientas disponibles ────────────────────────────────────────────────
    // El `id` de cada tool es la vista a la que navega App.svelte: no cambiarlo.
    // `columns`: las del grupo en pantallas anchas (una por tool, así ninguna card queda sola en su fila).
+   // El Pipeline va primero: es la entrada que encadena a todas las demás.
 
    const groups = [
+      {
+         id: "automation",
+         title: "Automatización",
+         columns: "sm:grid-cols-1",
+         tools: [
+            {
+               id: "pipeline",
+               title: "Pipeline",
+               description: "Encadena varias tools sobre una carpeta: transcribir, traducir, video y subtítulos de una vez.",
+               icon: "⛓️",
+            },
+         ],
+      },
       {
          id: "media",
          title: "Audio y video",
@@ -87,19 +101,6 @@
                title: "Translate",
                description: "Traduce subtítulos, capítulos y nombres de archivo con un LLM local.",
                icon: "🌐",
-            },
-         ],
-      },
-      {
-         id: "automation",
-         title: "Automatización",
-         columns: "sm:grid-cols-1",
-         tools: [
-            {
-               id: "pipeline",
-               title: "Pipeline",
-               description: "Encadena varias tools sobre una carpeta: transcribir, traducir, video y subtítulos de una vez.",
-               icon: "⛓️",
             },
          ],
       },
