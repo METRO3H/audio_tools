@@ -164,6 +164,12 @@ describe("PipelineEditor", () => {
       await openTab("Pasos");
       const step = screen.getByRole("article", { name: /Paso 2/ });
       expect(step.className).toContain("border-red-500/40");
+      const summary = within(screen.getByTestId("pipeline-editor-actions")).getByRole("button", { name: /1 error/ });
+      expect(summary.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByText(/Elige un modelo de traducción/)).toBeNull();
+      await fireEvent.click(summary);
+      await flush();
+      expect(summary.getAttribute("aria-expanded")).toBe("true");
       expect(screen.getByText(/Elige un modelo de traducción/).textContent).toContain("Paso 2 ·");
       expect(screen.getByRole("button", { name: "Guardar y ejecutar" }).disabled).toBe(true);
    });
@@ -182,8 +188,7 @@ describe("PipelineEditor", () => {
    it("agregar un paso sugiere la salida más reciente del tipo de su entrada", async () => {
       mountEditor();
       await openTab("Pasos");
-      await fireEvent.change(screen.getByLabelText("Agregar paso"), { target: { value: "embed_subtitles" } });
-      await fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+      await fireEvent.click(within(screen.getByRole("group", { name: "Agregar paso" })).getByRole("button", { name: /Incrustar subtítulos/ }));
       await settle();
       const added = lastValidated().steps.at(-1);
       expect(added.tool).toBe("embed_subtitles");
@@ -210,8 +215,7 @@ describe("PipelineEditor", () => {
    it("las opciones de un paso usan el formulario de la tool y cambian sus parámetros", async () => {
       mountEditor();
       await openTab("Pasos");
-      await fireEvent.change(screen.getByLabelText("Agregar paso"), { target: { value: "optimize_image" } });
-      await fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+      await fireEvent.click(within(screen.getByRole("group", { name: "Agregar paso" })).getByRole("button", { name: /Optimizar imagen/ }));
       await flush();
       const step = screen.getByRole("article", { name: /Paso 5/ }); // Optimizar imagen
       await fireEvent.click(within(step).getByRole("button", { name: "Opciones…" }));
@@ -291,6 +295,52 @@ describe("PipelineEditor", () => {
       await flush();
       expect(steps.getAttribute("aria-selected")).toBe("true");
       expect(screen.getAllByRole("article")).toHaveLength(4);
+   });
+
+   it("Guardar y Guardar y ejecutar van fijos arriba, antes del nombre, con el mapa fijo justo debajo", async () => {
+      mountEditor();
+      await settle();
+      const actions = screen.getByTestId("pipeline-editor-actions");
+      expect(actions.className).toMatch(/\bsticky\b.*\btop-0\b.*\bh-14\b/);
+      expect(screen.getByTestId("pipeline-editor-sticky").className).toMatch(/\bsticky\b.*\btop-14\b/);
+      expect(within(actions).getByRole("button", { name: "Guardar" })).toBeTruthy();
+      expect(within(actions).getByRole("button", { name: "Guardar y ejecutar" })).toBeTruthy();
+      const name = screen.getByLabelText("Nombre del pipeline");
+      expect(actions.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+   });
+
+   it("junto a Guardar se ve el estado de la configuración: sin problemas, avisos o errores", async () => {
+      mountEditor();
+      await settle();
+      const actions = () => screen.getByTestId("pipeline-editor-actions");
+      expect(actions().textContent).toContain("Sin problemas de configuración");
+      expect(within(actions()).queryByRole("button", { name: /aviso|error/ })).toBeNull();
+      cleanup();
+
+      bridge.validate_pipeline.mockResolvedValue({ issues: [
+         { level: "warning", source: "voz", message: "a" }, { level: "warning", source: "final", message: "b" },
+      ] });
+      mountEditor();
+      await settle();
+      expect(within(actions()).getByRole("button", { name: /2 avisos/ }).className).toContain("text-yellow-400");
+      cleanup();
+
+      bridge.validate_pipeline.mockRejectedValue(new Error("Fuente 1 («S»): mal"));
+      mountEditor();
+      await settle();
+      expect(within(actions()).getByRole("button", { name: /Fuente 1 \(«S»\): mal/ }).className).toContain("text-red-400");
+   });
+
+   it("los botones para agregar fuentes y pasos llevan su ícono", async () => {
+      mountEditor();
+      await settle();
+      // El ícono es decorativo (aria-hidden): el nombre accesible sigue siendo "+ audio".
+      expect(screen.getByRole("button", { name: "+ audio" }).textContent).toContain("🎵");
+      expect(screen.getByRole("button", { name: "+ subtítulos" }).textContent).toContain("💬");
+      await openTab("Pasos");
+      const add = screen.getByRole("group", { name: "Agregar paso" });
+      expect(within(add).getByRole("button", { name: /Transcribe/ }).textContent).toContain("📝");
+      expect(screen.queryByLabelText("Agregar paso", { selector: "select" })).toBeNull();
    });
 
    it("cambiar de pestaña no cambia el alto: los dos paneles siguen montados y el inactivo queda oculto e inerte", async () => {

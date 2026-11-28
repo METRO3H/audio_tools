@@ -31,6 +31,7 @@ export const TOOL_ICONS = {
 };
 
 export const KIND_LABELS = { audio: "audio", video: "video", image: "imagen", subtitle: "subtítulos" };
+export const KIND_ICONS = { audio: "🎵", video: "🎞️", image: "🖼️", subtitle: "💬" };
 
 /** Reglas de las fuentes, por tipo (mismas que core/pipeline/model.py::SOURCE_RULES). */
 export const SOURCE_RULES = {
