@@ -417,7 +417,7 @@ def _filenames_check(params):
     return problems
 
 
-# Va primero y renombra EN SU LUGAR los archivos de las fuentes (ver core/pipeline/renames.py y
+# Va primero y renombra EN SU LUGAR los archivos y carpetas de la carpeta base (ver core/pipeline/renames.py y
 # runner._run_rename): no tiene entradas conectadas ni salida que otro paso pueda usar; los pasos
 # siguientes ya reciben las fuentes con los nombres nuevos. El runner lo maneja aparte: su plan y su
 # "salida completa" no tienen sentido (el nombre nuevo lo decide el modelo al ejecutar).

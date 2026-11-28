@@ -150,8 +150,9 @@
          help="Apagado, renombra solo y sigue con los demás pasos. Encendido, el pipeline se detiene a mostrar los nombres traducidos (editables) y sigue cuando los confirmas."
       />
       <p class="text-xs text-white/30">
-         Renombra en su lugar los archivos de todas las fuentes, una vez por nombre: los de audios/se y audios/noSe que se llaman
-         igual reciben el mismo nombre nuevo. La info del publisher se pide al ejecutar.
+         Renombra en su lugar los archivos y carpetas de la carpeta base con nombres en japonés, chino o coreano, una vez por
+         nombre: los de audios/se y audios/noSe que se llaman igual reciben el mismo nombre nuevo. No toca las carpetas de las
+         fuentes (audios, SEあり, images…). La info del publisher se pide al ejecutar.
       </p>
    {:else if step.tool === "optimize_image"}
       <OptimizeImageFields values={step.ui} />

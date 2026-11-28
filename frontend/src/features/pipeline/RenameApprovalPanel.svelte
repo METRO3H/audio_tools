@@ -67,7 +67,7 @@
                      </td>
                      <td class="max-w-56 px-2 py-1.5 text-white/60">
                         <span class="block truncate" title={row.files.join("\n")}>{row.old}</span>
-                        <span class="text-white/25">{row.files.length} archivo(s)</span>
+                        <span class="text-white/25">{row.is_dir ? "carpeta" : `${row.files.length} archivo(s)`}</span>
                      </td>
                      <td class="px-2 py-1.5">
                         <input type="text" bind:value={row.new} class={inputClass} disabled={!row.apply}

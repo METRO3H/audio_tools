@@ -404,7 +404,7 @@
 
                      {#if step.tool === "translate_filenames"}
                         <p class="text-xs text-white/40">
-                           Va antes que todo: traduce los nombres de los archivos de las fuentes y los renombra en su lugar.
+                           Va antes que todo: traduce los nombres de los archivos y carpetas de la carpeta base y los renombra en su lugar.
                            Los pasos siguientes ya trabajan con los nombres nuevos.
                         </p>
                      {/if}

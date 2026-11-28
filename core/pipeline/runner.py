@@ -24,8 +24,8 @@ bien (o que ya estaban). Un paso que falla bloquea a los que dependen de él; lo
 siguen. Todo el estado se guarda tras cada cambio (store) y se emite como
 `audiotools:pipeline:run`, así se puede reanudar y la UI puede reconectarse.
 
-«Traducir nombres» (si está, es el primer paso) es distinto: traduce los nombres de los archivos de
-las fuentes, los renombra en su lugar y cambia las rutas de las fuentes de la ejecución, así los
+«Traducir nombres» (si está, es el primer paso) es distinto: traduce los nombres de los archivos y
+carpetas de la carpeta base (menos las carpetas de las fuentes), los renombra en su lugar y cambia las rutas de las fuentes de la ejecución, así los
 pasos siguientes ya trabajan con los nombres nuevos. Con «pedir confirmación» se queda en `awaiting`
 (con la propuesta en `approval`) hasta que llegue `approve()`. Si falla, no corre nada más: seguir
 con los nombres viejos dejaría salidas con nombres que la próxima ejecución ya no reconoce.
@@ -379,11 +379,15 @@ class PipelineRunner:
 
     def _run_rename(self, index: int, step_def: dict) -> None:
         desc = TOOLS[step_def["tool"]]
+        base = self._run["base_folder"]
         with self._lock:
             sources = _copy(self._run["sources"])
-        gs = renames.groups(renames.source_paths(sources))
+        files, dirs = renames.scan(base)
+        protected = renames.protected_dirs(base, [s.get("folder", "") for s in sources.values()])
+        gs = renames.groups(files, [d for d in dirs if d.casefold() not in protected])
+        src_paths = renames.source_paths(sources)
         if not gs:
-            self._set_step(index, state=SKIPPED, message="Las fuentes no tienen archivos.", finished_at=_now())
+            self._set_step(index, state=SKIPPED, message="La carpeta base no tiene archivos.", finished_at=_now())
             return
 
         self._set_step(index, state=RUNNING, started_at=_now(), message="Revisando los nombres...")
@@ -391,7 +395,7 @@ class PipelineRunner:
             self._run["current_step"] = step_def["id"]
         entries = renames.translation_entries(gs)
         if not entries:
-            self._set_rename_items(index, gs, {}, set(), set())
+            self._set_rename_items(index, gs, src_paths, {}, set(), set())
             self._set_step(index, state=SKIPPED, message="Todos los nombres ya parecen estar en inglés.",
                            finished_at=_now())
             return
@@ -428,15 +432,19 @@ class PipelineRunner:
         accepted = {r["key"]: r["new"] for r in rows if not r["conflict"]}
         conflicts = [r for r in rows if r["conflict"]]
         outcome = self._host.apply_renames(renames.rename_pairs(gs, accepted)) if accepted else {}
-        mapping = {r["old"].casefold(): r["new"] for r in outcome.get("renamed", [])}
+        renamed = outcome.get("renamed", [])
+        mapping = renames.final_paths(base, renamed, src_paths)
         errors = outcome.get("errors", [])
         with self._lock:
             self._run["sources"] = renames.remap_sources(self._run["sources"], mapping)
         failed_paths = {e["path"].casefold() for e in errors}
         conflict_keys = {r["key"] for r in conflicts}
-        self._set_rename_items(index, gs, mapping, failed_paths, conflict_keys)
+        self._set_rename_items(index, gs, src_paths, mapping, failed_paths, conflict_keys)
 
-        parts = [f"{len(mapping)} archivo(s) renombrado(s)."]
+        dir_paths = {p.casefold() for g in gs if g.get("is_dir") for p in g["paths"]}
+        n_dirs = sum(1 for r in renamed if r["old"].casefold() in dir_paths)
+        parts = [f"{len(renamed) - n_dirs} archivo(s)" + (f" y {n_dirs} carpeta(s)" if n_dirs else "")
+                 + " renombrado(s)."]
         if conflicts:
             parts.append(f"{len(conflicts)} nombre(s) sin cambiar por conflicto: "
                          + "; ".join(f"{r['old']} → {r['new']}: {r['conflict']}" for r in conflicts[:3])
@@ -470,10 +478,14 @@ class PipelineRunner:
         finally:
             self._approval = None
 
-    def _set_rename_items(self, index, gs, mapping, failed_paths, conflict_keys) -> None:
+    def _set_rename_items(self, index, gs, src_paths, mapping, failed_paths, conflict_keys) -> None:
+        # Solo los archivos de las fuentes: son los que siguen por los demás pasos (la matriz).
+        wanted = {p.casefold() for p in src_paths}
         rows = []
         for g in gs:
             for path in g["paths"]:
+                if path.casefold() not in wanted:
+                    continue
                 new = mapping.get(path.casefold())
                 failed = path.casefold() in failed_paths or g["key"] in conflict_keys
                 rows.append({

@@ -144,7 +144,7 @@ def test_proposals_flag_names_that_would_collide(tmp_path):
 def test_a_name_that_only_changes_case_is_not_a_conflict(tmp_path):
     a = touch(tmp_path / "track.mp3")
     rows = renames.proposals(renames.groups([str(a)]), {"track": "Track"})
-    assert rows == [{"key": "track", "old": "track", "new": "Track", "files": ["track.mp3"], "conflict": None}]
+    assert rows == [{"key": "track", "old": "track", "new": "Track", "is_dir": False, "files": ["track.mp3"], "conflict": None}]
 
 
 def test_the_new_name_of_one_file_cannot_be_the_name_of_another_source_file(tmp_path):
@@ -314,3 +314,58 @@ def test_preview_counts_the_names_to_translate(tmp_path):
     info = preview(parse(template()), str(tmp_path), host=RenameHost())["steps"]["nombres"]
     assert info["outputs"] == 5      # 4 audios + la imagen
     assert info["to_translate"] == 2  # dos nombres distintos
+
+
+# ── Toda la carpeta base ──────────────────────────────────────────────────────
+
+
+def test_renames_every_file_and_folder_of_the_base_but_not_the_source_folders(tmp_path):
+    for variant in ("SEあり", "SEなし"):
+        touch(tmp_path / "audios" / variant / f"{JP1}.mp3")
+    touch(tmp_path / "images" / "cover.png", "x" * 500)
+    touch(tmp_path / "シナリオ.pdf")
+    touch(tmp_path / "特典" / "おまけ" / f"{JP2}.mp3")
+    host = RenameHost({JP1: "Track One", JP2: "Track Two", "シナリオ": "Script", "特典": "Bonus", "おまけ": "Extra"})
+    snap = finish(start(tmp_path, template(), host))
+
+    assert snap["state"] == OK
+    top = names(tmp_path)  # además están el store y las salidas de los pasos (en inglés)
+    assert {"Bonus", "Script.pdf", "audios", "images"} <= set(top)
+    assert not {"特典", "シナリオ.pdf"} & set(top)
+    assert names(tmp_path / "audios") == sorted(["SEあり", "SEなし"])  # las de las fuentes, igual
+    assert names(tmp_path / "audios" / "SEあり") == ["Track One.mp3"]
+    assert names(tmp_path / "Bonus" / "Extra") == ["Track Two.mp3"]
+    sent = {f["name"]: f["is_dir"] for f in host.calls[0][1]["files"]}
+    assert sent == {JP1 + ".mp3": False, JP2 + ".mp3": False, "シナリオ.pdf": False, "特典": True, "おまけ": True}
+    transcribe = next(o for t, o in host.calls if t == "transcribe")
+    assert [Path(p).name for p in transcribe["file_paths"]] == ["Track One.mp3"]
+    step = snap["steps"][0]
+    assert "4 archivo(s) y 2 carpeta(s) renombrado(s)" in step["message"]
+    # En la matriz, solo los archivos de las fuentes (los audios y la imagen), no el pdf ni lo de 特典.
+    assert sorted(Path(it["input"]).name for it in step["items"]) == sorted([JP1 + ".mp3", JP1 + ".mp3", "cover.png"])
+
+
+def test_final_paths_follow_a_renamed_parent_folder(tmp_path):
+    base = tmp_path
+    old_file = str(base / "特典" / "a.mp3")
+    renamed = [{"old": old_file, "new": str(base / "特典" / "b.mp3")},
+               {"old": str(base / "特典"), "new": str(base / "Bonus")}]
+    assert renames.final_paths(base, renamed, [old_file, str(base / "x.mp3")]) == {
+        old_file.casefold(): str(base / "Bonus" / "b.mp3"),
+    }
+
+
+def test_protected_dirs_include_source_and_convention_folders_and_their_parents(tmp_path):
+    out = renames.protected_dirs(tmp_path, ["本編/MP3"])
+    assert str(tmp_path / "本編").casefold() in out and str(tmp_path / "本編" / "MP3").casefold() in out
+    assert str(tmp_path / "audios" / "SEなし").casefold() in out
+    assert str(tmp_path).casefold() not in out
+
+
+def test_a_folder_and_a_file_with_the_same_name_do_not_clash(tmp_path):
+    touch(tmp_path / "特典.pdf")
+    touch(tmp_path / "特典" / "x.txt")
+    files, dirs = renames.scan(tmp_path)
+    gs = renames.groups(files, dirs)
+    rows = renames.proposals(gs, {"特典": "Bonus", "dir:特典": "Bonus"})
+    assert [r["conflict"] for r in rows] == [None, None]
