@@ -52,6 +52,32 @@ export const SOURCE_RULES = {
    subtitle: [{ value: "folder", label: "Carpeta…" }],
 };
 
+/**
+ * Las fuentes de subtítulos solo tienen la regla "folder": en el editor se eligen con estas carpetas
+ * habituales (o una a mano, con CUSTOM_FOLDER). La primera es la de una fuente nueva.
+ */
+export const SUBTITLE_FOLDERS = [
+   { value: "transcriptions/english", label: "Traducidos: transcriptions/english" },
+   { value: "transcriptions/japanese", label: "Transcripciones: transcriptions/japanese" },
+];
+export const CUSTOM_FOLDER = "__custom";
+
+/**
+ * `picked` (una ruta absoluta elegida con el diálogo) relativa a la carpeta base `base`:
+ * { folder } o { error }. Sin distinguir mayúsculas ni el tipo de barra (Windows).
+ */
+export function relativeFolder(base, picked) {
+   const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+   const b = norm(base);
+   const p = norm(picked);
+   if (!b) return { error: "Elige primero una carpeta base (en el inicio)." };
+   if (p.toLowerCase() === b.toLowerCase()) return { error: "Esa es la carpeta base: elige una carpeta dentro de ella." };
+   if (!p.toLowerCase().startsWith(b.toLowerCase() + "/")) {
+      return { error: `La carpeta tiene que estar dentro de la carpeta base (${b}).` };
+   }
+   return { folder: p.slice(b.length + 1) };
+}
+
 export const STEP_STATE_LABELS = {
    pending: "Pendiente",
    running: "En curso",
@@ -328,7 +354,7 @@ export function newSource(template, kind) {
       label: `Fuente de ${KIND_LABELS[kind]}`,
       kind,
       rule,
-      folder: rule === "folder" ? "" : undefined,
+      folder: rule === "folder" ? (kind === "subtitle" ? SUBTITLE_FOLDERS[0].value : "") : undefined,
    };
 }
 

@@ -6,6 +6,10 @@
     * ejecución con sus conexiones, dónde corre cada uno, qué hacer con lo ya hecho y sus opciones (los
     * mismos formularios que la tool). La validación del backend se pide en vivo y marca cada paso.
     *
+    * Fuentes y Pasos van en pestañas; el mapa de conexiones queda fijo arriba y un clic en un nodo
+    * lleva a esa fuente o paso. Las fuentes de subtítulos se eligen de un desplegable (por defecto
+    * transcriptions/english) o con "Otra carpeta…" (a mano o con Elegir…).
+    *
     * Props:
     *   template  la plantilla (forma del editor: ver pipelineTools.forEditing)
     *   tools     catálogo del backend indexado por id
@@ -13,7 +17,7 @@
     *   onLaunch  function(template) — ir a ejecutarla (después de guardarla)
     */
 
-   import { untrack } from "svelte";
+   import { tick, untrack } from "svelte";
    import { bridge } from "@shared/services/bridge.svelte.js";
    import { appConfig } from "@shared/state/config.svelte.js";
    import { usePlan } from "@shared/state/usePlan.svelte.js";
@@ -26,13 +30,16 @@
    import IssueList from "./IssueList.svelte";
    import {
       KIND_LABELS,
+      CUSTOM_FOLDER,
       SOURCE_RULES,
+      SUBTITLE_FOLDERS,
       TOOL_ICONS,
       forSaving,
       moveStep,
       newSource,
       newStep,
       producersFor,
+      relativeFolder,
       removeNode,
       summarize,
    } from "./pipelineTools.js";
@@ -68,7 +75,36 @@
    function changeKind(source, kind) {
       source.kind = kind;
       source.rule = SOURCE_RULES[kind][0].value;
-      if (source.rule === "folder") source.folder ??= "";
+      if (kind === "subtitle") {
+         customFolder[source.id] = false;
+         if (!source.folder) source.folder = SUBTITLE_FOLDERS[0].value;
+      } else if (source.rule === "folder") source.folder ??= "";
+   }
+
+   // Subtítulos: un desplegable con las carpetas habituales; "Otra carpeta…" muestra el campo libre.
+   let customFolder = $state({}); // { [source_id]: true } = eligió "Otra carpeta…"
+   let folderErrors = $state({});
+
+   function folderChoice(source) {
+      if (customFolder[source.id]) return CUSTOM_FOLDER;
+      return SUBTITLE_FOLDERS.some((f) => f.value === source.folder) ? source.folder : CUSTOM_FOLDER;
+   }
+
+   function chooseSubtitleFolder(source, value) {
+      customFolder[source.id] = value === CUSTOM_FOLDER;
+      if (value !== CUSTOM_FOLDER) source.folder = value;
+   }
+
+   const showFolderInput = (source) =>
+      source.rule === "folder" && (source.kind !== "subtitle" || folderChoice(source) === CUSTOM_FOLDER);
+
+   async function pickFolder(source) {
+      folderErrors[source.id] = "";
+      const picked = await bridge.pick_folder(appConfig.baseFolder || null);
+      if (!picked) return;
+      const result = relativeFolder(appConfig.baseFolder, picked);
+      if (result.error) folderErrors[source.id] = result.error;
+      else source.folder = result.folder;
    }
 
    function changeRule(source, rule) {
@@ -92,6 +128,30 @@
    function connect(step, port, ref) {
       if (ref) step.inputs[port] = ref;
       else delete step.inputs[port];
+   }
+
+   // ── Pestañas y navegación desde el mapa ─────────────────────────────────────
+
+   let tab = $state("sources");
+   const hasError = (key) => issues.some((i) => i.level === "error" && i[key]);
+   const TABS = $derived([
+      { id: "sources", label: "Fuentes", count: tpl.sources.length, error: hasError("source") || /^Fuente /.test(shapeError ?? "") },
+      { id: "steps", label: "Pasos", count: tpl.steps.length, error: hasError("step") || /^Paso /.test(shapeError ?? "") },
+   ]);
+
+   function tabKeys(e) {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      tab = tab === "sources" ? "steps" : "sources";
+      document.getElementById(`pipeline-tab-${tab}`)?.focus();
+   }
+
+   async function goTo(kind, id) {
+      tab = kind === "source" ? "sources" : "steps";
+      await tick();
+      const card = document.getElementById(`${kind}-card-${id}`);
+      card?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      card?.focus({ preventScroll: true });
    }
 
    // ── Guardar ──────────────────────────────────────────────────────────────────
@@ -125,139 +185,198 @@
 <div class="flex h-full flex-col">
    <ViewHeader title="Pipeline · editar" goHome={goBack} backLabel="Pipeline" />
 
-   <main class="flex-1 overflow-y-auto px-8 py-8">
-      <div class="mx-auto flex max-w-3xl flex-col gap-6">
+   <main class="flex-1 overflow-y-auto px-8 pb-8">
+      <div class="mx-auto flex max-w-3xl flex-col gap-5 pt-8">
          <Field label="Nombre del pipeline" for="pipeline-name">
             <input id="pipeline-name" type="text" bind:value={tpl.name} class={inputClass} />
          </Field>
 
-         <!-- Fuentes -->
-         <section class="flex flex-col gap-2" aria-labelledby="pipeline-sources-title">
-            <div class="flex items-center justify-between">
-               <h2 id="pipeline-sources-title" class="text-xs font-medium text-white/40">Fuentes (de dónde salen los archivos)</h2>
-               <div class="flex gap-3 text-xs">
-                  {#each kindOptions as k (k.value)}
-                     <button type="button" class="text-indigo-400 hover:text-indigo-300" onclick={() => addSource(k.value)}>
-                        + {k.label}
-                     </button>
-                  {/each}
-               </div>
-            </div>
-            {#if !tpl.sources.length}
-               <p class="text-xs text-white/20">Sin fuentes. Agrega al menos una para que los pasos tengan archivos.</p>
-            {/if}
-            {#each tpl.sources as source (source.id)}
-               <div class="grid grid-cols-1 items-end gap-3 rounded-lg border border-white/10 bg-white/5 p-3 sm:grid-cols-[1fr_7rem_1fr_auto]">
-                  <Field label="Nombre" for="src-label-{source.id}" class="min-w-0">
-                     <input id="src-label-{source.id}" type="text" bind:value={source.label} class={inputClass} />
-                  </Field>
-                  <Field label="Tipo" for="src-kind-{source.id}" class="min-w-0">
-                     <Select id="src-kind-{source.id}" value={source.kind} options={kindOptions} onchange={(k) => changeKind(source, k)} />
-                  </Field>
-                  <Field label="Archivos" for="src-rule-{source.id}" class="min-w-0">
-                     <Select id="src-rule-{source.id}" value={source.rule} options={SOURCE_RULES[source.kind]} onchange={(r) => changeRule(source, r)} />
-                  </Field>
+         <!-- Conexiones y pestañas: quedan fijas arriba al hacer scroll. -->
+         <div class="sticky top-0 z-10 -mx-2 flex flex-col gap-3 bg-zinc-950/95 px-2 pt-3 backdrop-blur" data-testid="pipeline-editor-sticky">
+            <section class="flex flex-col gap-1.5" aria-labelledby="pipeline-graph-title">
+               <h2 id="pipeline-graph-title" class="text-xs font-medium text-white/40">Conexiones <span class="font-normal text-white/25">· clic en un nodo para ir a él</span></h2>
+               {#if tpl.sources.length || tpl.steps.length}
+                  <div class="max-h-44 overflow-y-auto">
+                     <PipelineGraph template={tpl} {tools} {issues} onNodeClick={goTo} />
+                  </div>
+               {:else}
+                  <p class="text-xs text-white/20">Agrega fuentes y pasos para ver cómo se conectan.</p>
+               {/if}
+            </section>
+
+            <div role="tablist" aria-label="Partes del pipeline" class="flex gap-1 border-b border-white/10">
+               {#each TABS as t (t.id)}
                   <button
                      type="button"
-                     class="mb-2 text-xs text-white/30 hover:text-red-400"
-                     aria-label="Quitar la fuente {source.label}"
-                     onclick={() => (tpl = removeNode(tpl, "source", source.id))}
-                  >✕</button>
-                  {#if source.rule === "folder"}
-                     <Field label="Carpeta (relativa a la carpeta base)" for="src-folder-{source.id}" class="min-w-0 sm:col-span-4">
-                        <input
-                           id="src-folder-{source.id}"
-                           type="text"
-                           bind:value={source.folder}
-                           placeholder="p. ej. transcriptions/japanese"
-                           class={inputClass}
-                        />
-                     </Field>
-                  {/if}
-               </div>
-            {/each}
-         </section>
+                     role="tab"
+                     id="pipeline-tab-{t.id}"
+                     aria-selected={tab === t.id}
+                     aria-controls="pipeline-panel-{t.id}"
+                     tabindex={tab === t.id ? 0 : -1}
+                     class="-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors {tab === t.id
+                        ? 'border-indigo-500 text-white'
+                        : 'border-transparent text-white/40 hover:text-white/70'}"
+                     onclick={() => (tab = t.id)}
+                     onkeydown={tabKeys}
+                  >
+                     {t.label} <span class="tabular-nums text-white/30">({t.count})</span>
+                     {#if t.error}
+                        <span class="h-1.5 w-1.5 rounded-full bg-red-400" aria-hidden="true"></span><span class="sr-only">(con errores)</span>
+                     {/if}
+                  </button>
+               {/each}
+            </div>
+         </div>
 
-         <!-- Pasos -->
-         <section class="flex flex-col gap-2" aria-labelledby="pipeline-steps-title">
-            <h2 id="pipeline-steps-title" class="text-xs font-medium text-white/40">Pasos (se ejecutan en este orden)</h2>
-            {#each tpl.steps as step, index (step.id)}
-               {@const tool = tools[step.tool]}
-               <article
-                  class="flex flex-col gap-3 rounded-lg border p-3 {stepHasError(step.id) ? 'border-red-500/40 bg-red-500/5' : 'border-white/10 bg-white/5'}"
-                  aria-label="Paso {index + 1}: {step.label || tool.label}"
-               >
-                  <header class="flex items-center justify-between gap-2">
-                     <span class="flex min-w-0 items-center gap-2 text-sm text-white/80">
-                        <span class="text-white/30">{index + 1}.</span>
-                        <span aria-hidden="true">{TOOL_ICONS[step.tool]}</span>
-                        <span class="truncate">{tool.label}</span>
-                     </span>
-                     <div class="flex shrink-0 items-center gap-2 text-xs">
-                        <button type="button" class="text-white/40 hover:text-white disabled:opacity-20" disabled={index === 0}
-                           aria-label="Subir el paso {index + 1}" onclick={() => (tpl = moveStep(tpl, index, -1))}>↑</button>
-                        <button type="button" class="text-white/40 hover:text-white disabled:opacity-20" disabled={index === tpl.steps.length - 1}
-                           aria-label="Bajar el paso {index + 1}" onclick={() => (tpl = moveStep(tpl, index, 1))}>↓</button>
-                        <button type="button" class="text-white/30 hover:text-red-400" aria-label="Quitar el paso {index + 1}"
-                           onclick={() => (tpl = removeNode(tpl, "step", step.id))}>✕</button>
-                     </div>
-                  </header>
-
-                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                     {#each tool.inputs as port (port.name)}
-                        <Field label="{port.label}{port.required ? '' : ' (opcional)'}" for="in-{step.id}-{port.name}" class="min-w-0">
-                           <Select
-                              id="in-{step.id}-{port.name}"
-                              value={step.inputs[port.name] ?? ""}
-                              options={[{ value: "", label: "— sin conectar —" }, ...producersFor(tpl, index, port, tools)]}
-                              onchange={(ref) => connect(step, port.name, ref)}
-                           />
-                        </Field>
+         <!-- Fuentes -->
+         {#if tab === "sources"}
+            <div id="pipeline-panel-sources" role="tabpanel" aria-labelledby="pipeline-tab-sources" class="flex flex-col gap-2">
+               <div class="flex items-center justify-between">
+                  <p class="text-xs text-white/40">De dónde salen los archivos.</p>
+                  <div class="flex gap-3 text-xs">
+                     {#each kindOptions as k (k.value)}
+                        <button type="button" class="text-indigo-400 hover:text-indigo-300" onclick={() => addSource(k.value)}>
+                           + {k.label}
+                        </button>
                      {/each}
                   </div>
-
-                  <div class="flex flex-wrap items-center gap-3">
-                     {#if tool.remote}
-                        <SegmentedControl
-                           label="Dónde se ejecuta el paso {index + 1}"
-                           size="sm"
-                           value={step.target}
-                           options={[{ value: "local", label: "Esta PC" }, { value: "remote", label: "Mediador" }]}
-                           onchange={(v) => (step.target = v)}
-                        />
+               </div>
+               {#if !tpl.sources.length}
+                  <p class="text-xs text-white/20">Sin fuentes. Agrega al menos una para que los pasos tengan archivos.</p>
+               {/if}
+               {#each tpl.sources as source (source.id)}
+                  <div
+                     id="source-card-{source.id}"
+                     tabindex="-1"
+                     class="grid grid-cols-1 items-end gap-3 rounded-lg border border-white/10 bg-white/5 p-3 outline-none focus:border-indigo-500/50 sm:grid-cols-[1fr_7rem_1fr_auto]"
+                  >
+                     <Field label="Nombre" for="src-label-{source.id}" class="min-w-0">
+                        <input id="src-label-{source.id}" type="text" bind:value={source.label} class={inputClass} />
+                     </Field>
+                     <Field label="Tipo" for="src-kind-{source.id}" class="min-w-0">
+                        <Select id="src-kind-{source.id}" value={source.kind} options={kindOptions} onchange={(k) => changeKind(source, k)} />
+                     </Field>
+                     <Field label="Archivos" for="src-rule-{source.id}" class="min-w-0">
+                        {#if source.kind === "subtitle"}
+                           <Select
+                              id="src-rule-{source.id}"
+                              value={folderChoice(source)}
+                              options={[...SUBTITLE_FOLDERS, { value: CUSTOM_FOLDER, label: "Otra carpeta…" }]}
+                              onchange={(v) => chooseSubtitleFolder(source, v)}
+                           />
+                        {:else}
+                           <Select id="src-rule-{source.id}" value={source.rule} options={SOURCE_RULES[source.kind]} onchange={(r) => changeRule(source, r)} />
+                        {/if}
+                     </Field>
+                     <button
+                        type="button"
+                        class="mb-2 text-xs text-white/30 hover:text-red-400"
+                        aria-label="Quitar la fuente {source.label}"
+                        onclick={() => (tpl = removeNode(tpl, "source", source.id))}
+                     >✕</button>
+                     {#if showFolderInput(source)}
+                        <Field label="Carpeta (relativa a la carpeta base)" for="src-folder-{source.id}" class="min-w-0 sm:col-span-4">
+                           <div class="flex gap-2">
+                              <input
+                                 id="src-folder-{source.id}"
+                                 type="text"
+                                 bind:value={source.folder}
+                                 placeholder="p. ej. transcriptions/spanish"
+                                 class={inputClass}
+                              />
+                              <button
+                                 type="button"
+                                 class="shrink-0 rounded-lg border border-white/10 bg-white/5 px-3 text-xs text-white/60 hover:text-white"
+                                 aria-label="Elegir la carpeta de {source.label}"
+                                 onclick={() => pickFolder(source)}
+                              >Elegir…</button>
+                           </div>
+                           {#if folderErrors[source.id]}
+                              <span role="alert" class="text-xs text-red-400">{folderErrors[source.id]}</span>
+                           {/if}
+                        </Field>
                      {/if}
-                     <SegmentedControl
-                        label="Qué hacer con lo ya hecho en el paso {index + 1}"
-                        size="sm"
-                        value={step.on_existing}
-                        options={[{ value: "skip", label: "Omitir lo ya hecho" }, { value: "overwrite", label: "Rehacer todo" }]}
-                        onchange={(v) => (step.on_existing = v)}
-                     />
-                     <button type="button" class="text-xs text-indigo-400 hover:text-indigo-300" onclick={() => (editing = index)}>
-                        Opciones…
-                     </button>
-                     <span class="min-w-0 truncate text-xs text-white/30">{summarize(step.tool, toSave.steps[index]?.params)}</span>
                   </div>
-               </article>
-            {/each}
-
-            <div class="flex items-end gap-2">
-               <Field label="Agregar paso" for="pipeline-add-tool" class="min-w-0 flex-1">
-                  <Select id="pipeline-add-tool" value={toolToAdd} options={toolOptions} onchange={(v) => (toolToAdd = v)} />
-               </Field>
-               <button type="button" class="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/70 hover:text-white" onclick={addStep}>
-                  Agregar
-               </button>
+               {/each}
             </div>
-         </section>
-
-         {#if tpl.steps.length}
-            <section class="flex flex-col gap-2" aria-labelledby="pipeline-graph-title">
-               <h2 id="pipeline-graph-title" class="text-xs font-medium text-white/40">Conexiones</h2>
-               <PipelineGraph template={tpl} {tools} {issues} />
-            </section>
          {/if}
 
+         <!-- Pasos -->
+         {#if tab === "steps"}
+            <div id="pipeline-panel-steps" role="tabpanel" aria-labelledby="pipeline-tab-steps" class="flex flex-col gap-2">
+               <p class="text-xs text-white/40">Se ejecutan en este orden.</p>
+               {#each tpl.steps as step, index (step.id)}
+                  {@const tool = tools[step.tool]}
+                  <article
+                     id="step-card-{step.id}"
+                     tabindex="-1"
+                     class="flex flex-col gap-3 rounded-lg border p-3 outline-none focus:border-indigo-500/50 {stepHasError(step.id) ? 'border-red-500/40 bg-red-500/5' : 'border-white/10 bg-white/5'}"
+                     aria-label="Paso {index + 1}: {step.label || tool.label}"
+                  >
+                     <header class="flex items-center justify-between gap-2">
+                        <span class="flex min-w-0 items-center gap-2 text-sm text-white/80">
+                           <span class="text-white/30">{index + 1}.</span>
+                           <span aria-hidden="true">{TOOL_ICONS[step.tool]}</span>
+                           <span class="truncate">{tool.label}</span>
+                        </span>
+                        <div class="flex shrink-0 items-center gap-2 text-xs">
+                           <button type="button" class="text-white/40 hover:text-white disabled:opacity-20" disabled={index === 0}
+                              aria-label="Subir el paso {index + 1}" onclick={() => (tpl = moveStep(tpl, index, -1))}>↑</button>
+                           <button type="button" class="text-white/40 hover:text-white disabled:opacity-20" disabled={index === tpl.steps.length - 1}
+                              aria-label="Bajar el paso {index + 1}" onclick={() => (tpl = moveStep(tpl, index, 1))}>↓</button>
+                           <button type="button" class="text-white/30 hover:text-red-400" aria-label="Quitar el paso {index + 1}"
+                              onclick={() => (tpl = removeNode(tpl, "step", step.id))}>✕</button>
+                        </div>
+                     </header>
+
+                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {#each tool.inputs as port (port.name)}
+                           <Field label="{port.label}{port.required ? '' : ' (opcional)'}" for="in-{step.id}-{port.name}" class="min-w-0">
+                              <Select
+                                 id="in-{step.id}-{port.name}"
+                                 value={step.inputs[port.name] ?? ""}
+                                 options={[{ value: "", label: "— sin conectar —" }, ...producersFor(tpl, index, port, tools)]}
+                                 onchange={(ref) => connect(step, port.name, ref)}
+                              />
+                           </Field>
+                        {/each}
+                     </div>
+
+                     <div class="flex flex-wrap items-center gap-3">
+                        {#if tool.remote}
+                           <SegmentedControl
+                              label="Dónde se ejecuta el paso {index + 1}"
+                              size="sm"
+                              value={step.target}
+                              options={[{ value: "local", label: "Esta PC" }, { value: "remote", label: "Mediador" }]}
+                              onchange={(v) => (step.target = v)}
+                           />
+                        {/if}
+                        <SegmentedControl
+                           label="Qué hacer con lo ya hecho en el paso {index + 1}"
+                           size="sm"
+                           value={step.on_existing}
+                           options={[{ value: "skip", label: "Omitir lo ya hecho" }, { value: "overwrite", label: "Rehacer todo" }]}
+                           onchange={(v) => (step.on_existing = v)}
+                        />
+                        <button type="button" class="text-xs text-indigo-400 hover:text-indigo-300" onclick={() => (editing = index)}>
+                           Opciones…
+                        </button>
+                        <span class="min-w-0 truncate text-xs text-white/30">{summarize(step.tool, toSave.steps[index]?.params)}</span>
+                     </div>
+                  </article>
+               {/each}
+
+               <div class="flex items-end gap-2">
+                  <Field label="Agregar paso" for="pipeline-add-tool" class="min-w-0 flex-1">
+                     <Select id="pipeline-add-tool" value={toolToAdd} options={toolOptions} onchange={(v) => (toolToAdd = v)} />
+                  </Field>
+                  <button type="button" class="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/70 hover:text-white" onclick={addStep}>
+                     Agregar
+                  </button>
+               </div>
+            </div>
+         {/if}
 
          <div class="flex flex-wrap items-center gap-3 border-t border-white/5 pt-4">
             <button type="button" class="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/80 hover:text-white disabled:opacity-40"
@@ -267,7 +386,8 @@
                Guardar y ejecutar
             </button>
             {#if saveMessage}<span class="text-xs text-emerald-400">{saveMessage}</span>{/if}
-            {#if saveError}<span role="alert" class="text-xs text-red-400">{saveError}</span>{/if}
+            <!-- Si el error al guardar es el mismo que ya muestra la validación, no se repite. -->
+            {#if saveError && saveError !== shapeError}<span role="alert" class="text-xs text-red-400">{saveError}</span>{/if}
          </div>
 
          <!-- Debajo de los botones: la lista cambia de largo con cada validación. -->

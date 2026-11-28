@@ -11,11 +11,19 @@
     *   tools     catálogo indexado por id
     *   issues    problemas de validación (opcional)
     *   states    { [step_id]: estado } (opcional)
+    *   onNodeClick  (kind: "source" | "step", id) => void (opcional): los nodos se vuelven botones
+    *                (clic, Enter o Espacio), p. ej. para ir a esa fuente o paso en el editor
     */
 
    import { STEP_STATE_LABELS } from "./pipelineTools.js";
 
-   let { template, tools, issues = [], states = null } = $props();
+   let { template, tools, issues = [], states = null, onNodeClick = null } = $props();
+
+   function activate(e, n) {
+      if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      onNodeClick(n.kind, n.id);
+   }
 
    const COL_W = 170;
    const NODE_W = 140;
@@ -77,7 +85,7 @@
 </script>
 
 <div class="overflow-x-auto rounded-lg border border-white/5 bg-black/10 p-2">
-   <svg width={layout.width} height={layout.height} role="img" aria-label="Mapa de conexiones del pipeline">
+   <svg width={layout.width} height={layout.height} role={onNodeClick ? "group" : "img"} aria-label="Mapa de conexiones del pipeline">
       {#each layout.edges as e, i (i)}
          <path
             d="M {e.from.x + NODE_W} {e.from.y + NODE_H / 2} C {e.from.x + NODE_W + 20} {e.from.y + NODE_H / 2}, {e.to.x - 20} {e.to.y + NODE_H / 2}, {e.to.x} {e.to.y + NODE_H / 2}"
@@ -86,11 +94,20 @@
          />
       {/each}
       {#each layout.nodes as n (n.ref)}
+         {#if onNodeClick}
+            <g role="button" tabindex="0" class="cursor-pointer outline-none [&:focus-visible>rect]:stroke-indigo-400"
+               aria-label="Ir a {n.kind === 'source' ? 'la fuente' : 'el paso'} {n.label}"
+               onclick={(e) => activate(e, n)} onkeydown={(e) => activate(e, n)}>
+               <rect x={n.x} y={n.y} width={NODE_W} height={NODE_H} rx="6" class="{nodeClass(n)} hover:fill-white/10" stroke-width="1.5" />
+               <text x={n.x + 8} y={n.y + NODE_H / 2 + 4} class="pointer-events-none fill-white/70 text-[11px]">{short(n.label)}</text>
+            </g>
+         {:else}
          <g>
             <title>{n.label}{states && n.kind === "step" ? ` — ${STEP_STATE_LABELS[states[n.id]] ?? ""}` : ""}</title>
             <rect x={n.x} y={n.y} width={NODE_W} height={NODE_H} rx="6" class={nodeClass(n)} stroke-width="1.5" />
             <text x={n.x + 8} y={n.y + NODE_H / 2 + 4} class="fill-white/70 text-[11px]">{short(n.label)}</text>
          </g>
+         {/if}
       {/each}
    </svg>
 </div>

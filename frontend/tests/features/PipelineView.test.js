@@ -111,6 +111,7 @@ describe("PipelineView", () => {
       await fireEvent.click(screen.getByRole("button", { name: "+ Desde la plantilla ASMR" }));
       await flush();
       expect(screen.getByLabelText("Nombre del pipeline").value).toBe(CATALOG.default_template.name);
+      await openTab("Pasos");
       expect(screen.getAllByRole("article")).toHaveLength(4);
    });
 
@@ -130,6 +131,11 @@ describe("PipelineView", () => {
 });
 
 // ── Editor ────────────────────────────────────────────────────────────────────
+
+async function openTab(name) {
+   await fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${name}`) }));
+   await flush();
+}
 
 function mountEditor(template = forEditing(CATALOG.default_template)) {
    const onLaunch = vi.fn();
@@ -155,6 +161,7 @@ describe("PipelineEditor", () => {
       });
       mountEditor();
       await settle();
+      await openTab("Pasos");
       const step = screen.getByRole("article", { name: /Paso 2/ });
       expect(step.className).toContain("border-red-500/40");
       expect(screen.getByText(/Elige un modelo de traducción/).textContent).toContain("Paso 2 ·");
@@ -164,6 +171,7 @@ describe("PipelineEditor", () => {
    it("cambiar una conexión se refleja en lo que se valida", async () => {
       mountEditor();
       await settle();
+      await openTab("Pasos");
       await fireEvent.change(screen.getByLabelText("Subtítulos", { selector: "#in-subtitulos-subtitle" }), {
          target: { value: "step:transcribir" },
       });
@@ -173,6 +181,7 @@ describe("PipelineEditor", () => {
 
    it("agregar un paso sugiere la salida más reciente del tipo de su entrada", async () => {
       mountEditor();
+      await openTab("Pasos");
       await fireEvent.change(screen.getByLabelText("Agregar paso"), { target: { value: "embed_subtitles" } });
       await fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
       await settle();
@@ -183,6 +192,7 @@ describe("PipelineEditor", () => {
 
    it("subir un paso por encima de su dependencia la desconecta", async () => {
       mountEditor();
+      await openTab("Pasos");
       await fireEvent.click(screen.getByRole("button", { name: "Subir el paso 2" }));
       await settle();
       expect(lastValidated().steps[0].id).toBe("traducir");
@@ -199,6 +209,7 @@ describe("PipelineEditor", () => {
 
    it("las opciones de un paso usan el formulario de la tool y cambian sus parámetros", async () => {
       mountEditor();
+      await openTab("Pasos");
       await fireEvent.change(screen.getByLabelText("Agregar paso"), { target: { value: "optimize_image" } });
       await fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
       await flush();
@@ -214,6 +225,7 @@ describe("PipelineEditor", () => {
    it("Audio→Video: el slideshow se configura en el paso con el mismo formulario que la tool", async () => {
       bridge.detect_encoders.mockResolvedValue({ cpu: true, nvidia: true });
       mountEditor();
+      await openTab("Pasos");
       await fireEvent.click(within(screen.getByRole("article", { name: /Paso 3/ })).getByRole("button", { name: "Opciones…" }));
       await flush();
       const dialog = screen.getByRole("dialog", { name: /Opciones: Audio → Video/ });
@@ -232,6 +244,7 @@ describe("PipelineEditor", () => {
       bridge.list_translation_models.mockResolvedValue(["a.gguf", "b.gguf"]);
       bridge.list_prompt_languages.mockResolvedValue(["japanese", "chinese"]);
       mountEditor();
+      await openTab("Pasos");
       await fireEvent.click(within(screen.getByRole("article", { name: /Paso 2/ })).getByRole("button", { name: "Opciones…" }));
       await flush();
       const dialog = screen.getByRole("dialog", { name: /Opciones: Translate/ });
@@ -259,6 +272,89 @@ describe("PipelineEditor", () => {
       await fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
       await flush();
       expect(screen.getByRole("alert").textContent).toBe("forma inválida");
+   });
+
+   // ── Pestañas, mapa y fuentes de subtítulos ──
+
+   it("Fuentes y Pasos van en pestañas, con cuántos hay y un aviso si tienen errores", async () => {
+      bridge.validate_pipeline.mockResolvedValue({ issues: [{ level: "error", step: "traducir", message: "x" }] });
+      mountEditor();
+      await settle();
+      const [sources, steps] = screen.getAllByRole("tab");
+      expect(sources.getAttribute("aria-selected")).toBe("true");
+      expect(sources.textContent).toContain("(3)");
+      expect(sources.textContent).not.toContain("con errores");
+      expect(steps.textContent).toContain("(4)");
+      expect(steps.textContent).toContain("con errores");
+      expect(screen.queryByRole("article")).toBeNull();
+      await fireEvent.keyDown(sources, { key: "ArrowRight" });
+      await flush();
+      expect(steps.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getAllByRole("article")).toHaveLength(4);
+   });
+
+   it("el mapa de conexiones está siempre a la vista y un clic en un nodo va a esa fuente o paso", async () => {
+      mountEditor();
+      await settle();
+      const sticky = screen.getByTestId("pipeline-editor-sticky");
+      expect(sticky.className).toContain("sticky");
+      await fireEvent.click(within(sticky).getByRole("button", { name: /Ir a el paso 3\./ }));
+      await flush();
+      expect(screen.getByRole("tab", { name: /^Pasos/ }).getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(screen.getByRole("article", { name: /Paso 3/ }));
+      await fireEvent.keyDown(within(sticky).getByRole("button", { name: /Ir a la fuente Imágenes/ }), { key: "Enter" });
+      await flush();
+      expect(screen.getByRole("tab", { name: /^Fuentes/ }).getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement.id).toBe("source-card-imagenes");
+   });
+
+   it("una fuente de subtítulos nueva usa transcriptions/english, elegido de un desplegable", async () => {
+      mountEditor({ ...forEditing(CATALOG.default_template), sources: [] });
+      await fireEvent.click(screen.getByRole("button", { name: "+ subtítulos" }));
+      await settle();
+      expect(lastValidated().sources[0]).toMatchObject({ kind: "subtitle", rule: "folder", folder: "transcriptions/english" });
+      const select = screen.getByLabelText("Archivos");
+      expect(select.value).toBe("transcriptions/english");
+      expect(screen.queryByLabelText("Carpeta (relativa a la carpeta base)")).toBeNull();
+
+      await fireEvent.change(select, { target: { value: "transcriptions/japanese" } });
+      await settle();
+      expect(lastValidated().sources[0].folder).toBe("transcriptions/japanese");
+   });
+
+   it("Otra carpeta… deja escribirla o elegirla con el diálogo, relativa a la carpeta base", async () => {
+      mountEditor({ ...forEditing(CATALOG.default_template), sources: [] });
+      await fireEvent.click(screen.getByRole("button", { name: "+ subtítulos" }));
+      await flush();
+      await fireEvent.change(screen.getByLabelText("Archivos"), { target: { value: "__custom" } });
+      await flush();
+      const input = screen.getByLabelText("Carpeta (relativa a la carpeta base)");
+      await fireEvent.input(input, { target: { value: "transcriptions/spanish" } });
+      await settle();
+      expect(lastValidated().sources[0].folder).toBe("transcriptions/spanish");
+
+      bridge.pick_folder.mockResolvedValue("C:\\Obra\\subs\\es");
+      await fireEvent.click(screen.getByRole("button", { name: /^Elegir la carpeta/ }));
+      await settle();
+      expect(bridge.pick_folder).toHaveBeenCalledWith("C:/Obra");
+      expect(lastValidated().sources[0].folder).toBe("subs/es");
+
+      bridge.pick_folder.mockResolvedValue("D:/otra");
+      await fireEvent.click(screen.getByRole("button", { name: /^Elegir la carpeta/ }));
+      await flush();
+      expect(screen.getByRole("alert").textContent).toContain("dentro de la carpeta base");
+      expect(lastValidated().sources[0].folder).toBe("subs/es");
+   });
+
+   it("un error al guardar igual al de la validación no se muestra dos veces", async () => {
+      bridge.validate_pipeline.mockRejectedValue(new Error("Fuente 1 («S»): La carpeta de la fuente no puede estar vacía."));
+      bridge.save_pipeline_template.mockResolvedValue({ error: "Fuente 1 («S»): La carpeta de la fuente no puede estar vacía." });
+      mountEditor();
+      await settle();
+      await fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+      await flush();
+      expect(screen.getAllByText(/La carpeta de la fuente no puede estar vacía/)).toHaveLength(1);
+      expect(screen.getByRole("tab", { name: /^Fuentes/ }).textContent).toContain("con errores");
    });
 });
 

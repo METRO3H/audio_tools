@@ -13,6 +13,7 @@ import {
    newStep,
    paramsFromUi,
    producersFor,
+   relativeFolder,
    removeNode,
    runSeconds,
    stepSeconds,
@@ -121,7 +122,7 @@ describe("pipelineTools: estructura", () => {
    it("fuentes y pasos nuevos llevan ids únicos y valores iniciales", () => {
       const t = asmr();
       const s = newSource(t, "subtitle");
-      expect(s).toMatchObject({ kind: "subtitle", rule: "folder", folder: "" });
+      expect(s).toMatchObject({ kind: "subtitle", rule: "folder", folder: "transcriptions/english" });
       const step = newStep(t, "transcribe");
       expect(step.id).toBe("transcribe");
       expect(step).toMatchObject({ target: "local", on_existing: "skip", inputs: {} });
@@ -173,5 +174,24 @@ describe("pipelineTools: tiempos de una ejecución", () => {
       expect(formatRunTime(8.4)).toBe("8s");
       expect(formatRunTime(185)).toBe("3m 05s");
       expect(formatRunTime(3725)).toBe("1h 02m");
+   });
+});
+
+describe("pipelineTools: carpetas de las fuentes", () => {
+   it("una fuente de subtítulos nueva apunta a transcriptions/english; otras con carpeta, vacías", () => {
+      const t = { sources: [], steps: [] };
+      expect(newSource(t, "subtitle")).toMatchObject({ rule: "folder", folder: "transcriptions/english" });
+      expect(newSource(t, "audio").folder).toBeUndefined();
+   });
+
+   it("relativeFolder: dentro de la base, sin importar barras ni mayúsculas", () => {
+      expect(relativeFolder("C:/Obra", "C:\\obra\\subs\\es\\")).toEqual({ folder: "subs/es" });
+      expect(relativeFolder("C:\\Obra\\", "C:/Obra/transcriptions/english")).toEqual({ folder: "transcriptions/english" });
+   });
+
+   it("relativeFolder: rechaza la base misma, lo de afuera y que no haya base", () => {
+      expect(relativeFolder("C:/Obra", "C:/Obra").error).toContain("Esa es la carpeta base");
+      expect(relativeFolder("C:/Obra", "C:/Obra2/x").error).toContain("dentro de la carpeta base");
+      expect(relativeFolder("", "C:/Obra/x").error).toContain("Elige primero una carpeta base");
    });
 });

@@ -948,10 +948,12 @@ class AudioToolsAPI:
         )
         return result[0] if result else None
 
-    def pick_folder(self) -> str | None:
+    def pick_folder(self, initial_dir: str | None = None) -> str | None:
+        """Elegir una carpeta. `initial_dir` (opcional): dónde abre el diálogo si existe."""
+        start = initial_dir if initial_dir and Path(initial_dir).is_dir() else config.DEFAULT_BASE_FOLDER
         result = self._window.create_file_dialog(
             webview.FOLDER_DIALOG,
-            directory=str(config.DEFAULT_BASE_FOLDER),
+            directory=str(start),
         )
         return result[0] if result else None
 

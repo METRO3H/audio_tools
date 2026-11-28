@@ -196,7 +196,11 @@ def parse_template(raw, tool_ports: dict[str, tuple[str, ...]], remote_tools: se
         rule = s.get("rule")
         if rule not in SOURCE_RULES[kind]:
             raise ValueError(f"{where}: la regla «{rule}» no vale para el tipo «{kind}».")
-        folder = safe_relative_folder(s.get("folder", "")) if rule == "folder" else ""
+        try:
+            folder = safe_relative_folder(s.get("folder", "")) if rule == "folder" else ""
+        except ValueError as exc:
+            # Que se sepa CUÁL fuente: con varias, "la carpeta no puede estar vacía" no alcanza.
+            raise ValueError(f"{where} («{label}»): {exc}") from None
         sources.append(Source(sid, label, kind, rule, folder))
 
     source_ids = {s.id for s in sources}

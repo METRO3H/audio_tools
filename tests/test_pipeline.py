@@ -824,3 +824,10 @@ def test_a_fixed_image_step_still_rejects_several_images():
         desc.build(inputs, {"encoder": "cpu"}, Context("C:/b"))
     opts = desc.build(inputs, {"encoder": "cpu", "background_mode": "slideshow"}, Context("C:/b"))
     assert opts["background_images"] == ["1.png", "2.png"]
+
+
+def test_a_bad_source_folder_names_the_source():
+    t = asmr()
+    t["sources"].append({"id": "subs", "label": "Subtítulos", "kind": "subtitle", "rule": "folder", "folder": ""})
+    with pytest.raises(ValueError, match=r"^Fuente 4 \(«Subtítulos»\): La carpeta de la fuente no puede estar vacía"):
+        parse(t)
