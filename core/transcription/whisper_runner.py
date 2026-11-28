@@ -3,12 +3,23 @@ from pathlib import Path
 from typing import Callable
 import gc
 
-from faster_whisper import WhisperModel
-
 from core.jobs import describe_error
 
 # Qué modelos, dispositivos e idiomas se ofrecen y con qué valores por defecto vive en
 # core/transcription/options.py (sin importar faster_whisper).
+
+# faster_whisper se importa recién al cargar el primer modelo: arrastra ctranslate2, transformers y
+# torch (~12 s), y como api.py importa este módulo, importarlo arriba demoraba la apertura de la app.
+# Los tests reemplazan este atributo con monkeypatch para simular el modelo.
+WhisperModel = None
+
+
+def _whisper_model_class():
+    global WhisperModel
+    if WhisperModel is None:
+        from faster_whisper import WhisperModel as model_class
+        WhisperModel = model_class
+    return WhisperModel
 
 
 class WhisperRunner:
@@ -62,7 +73,7 @@ class WhisperRunner:
         key = (model_size, device, compute_type)
         with self._lock:
             if self._model is None or self._model_key != key:
-                self._model = WhisperModel(
+                self._model = _whisper_model_class()(
                     model_size, device=device, compute_type=compute_type,
                 )
                 self._model_key = key
