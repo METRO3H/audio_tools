@@ -9,6 +9,13 @@
  * Además, mientras un paso corre, apunta el store `progress` a su job_id: así la barra, los logs y
  * el estado de ese paso salen de los mismos eventos audiotools:* de siempre.
  *
+ * Si el paso es un Translate, crea también el estado de su vista de progreso (createSrtProgress)
+ * en cuanto arranca el job: los eventos audiotools:translation:* (work info, prompt, streams) no se
+ * repiten, y el modal de detalle puede abrirse en cualquier momento del paso. Se descarta al
+ * empezar otro job o al limpiar el estado.
+ *
+ *   pipelineProgress.srt    // el estado de Translate del job en curso, o null
+ *
  *   pipelineState.run       // el último estado recibido (o null)
  *   pipelineState.running   // true mientras haya una ejecución en curso
  *   pipelineState.alerts    // [{ run_id, step_id, step_label, state, message }] sin descartar
@@ -18,6 +25,21 @@
 
 import { bridge } from "@shared/services/bridge.svelte.js";
 import { progress } from "@shared/state/progress.svelte.js";
+import { createSrtProgress } from "@translate/srt/useSrtProgress.svelte.js";
+
+// Fuera de pipelineState (que es un $state profundo) para que no se envuelva en un proxy.
+let srtProgress = $state.raw(null);
+
+export const pipelineProgress = {
+   get srt() {
+      return srtProgress;
+   },
+};
+
+function setSrtProgress(next) {
+   srtProgress?.destroy();
+   srtProgress = next;
+}
 
 export const pipelineState = $state({
    run: null,
@@ -34,6 +56,7 @@ export const pipelineState = $state({
    reset() {
       this.run = null;
       this.alerts = [];
+      setSrtProgress(null);
    },
 
    async reconnect() {
@@ -61,7 +84,14 @@ function applyRun(run) {
       progress.reset();
       progress.jobId = jobId;
       progress.running = true;
+      setSrtProgress(currentTool(run) === "translate" ? createSrtProgress() : null);
    }
+}
+
+/** La tool del paso en curso, o null. */
+export function currentTool(run) {
+   const index = run?.steps.findIndex((s) => s.id === run.current_step) ?? -1;
+   return index >= 0 ? (run.template?.steps[index]?.tool ?? null) : null;
 }
 
 if (typeof window !== "undefined") {

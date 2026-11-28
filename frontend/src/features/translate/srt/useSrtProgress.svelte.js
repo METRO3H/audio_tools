@@ -12,12 +12,22 @@
  *
  *   const run = useSrtProgress({ onCancel: () => onCancel?.() });
  *   run.steps, run.activeTab, run.workInfoText, run.globalPercent, run.fileStreamLogs, ...
+ *
+ * `createSrtProgress` es lo mismo pero sin atarse a un componente: lo usa el Pipeline, que tiene
+ * que escuchar desde que arranca el paso aunque su vista se abra después. Quien lo crea llama a
+ * `run.destroy()` cuando ya no lo necesita.
  */
 
 import { onDestroy } from "svelte";
 import { progress } from "@shared/state/progress.svelte.js";
 
-export function useSrtProgress({ onCancel } = {}) {
+export function useSrtProgress(options = {}) {
+   const run = createSrtProgress(options);
+   onDestroy(run.destroy);
+   return run;
+}
+
+export function createSrtProgress({ onCancel } = {}) {
    // ── Checklist de pasos / pestañas ──────────────────────────────────────────
    let steps = $state([
       { key: "work_info", label: "Work info", status: "pending" },
@@ -116,14 +126,6 @@ export function useSrtProgress({ onCancel } = {}) {
       !progress.running && progress.success !== null ? progress.elapsed : queueElapsedLive,
    );
 
-   $effect(() => {
-      if (!progress.running) return;
-      const interval = setInterval(() => {
-         nowTick = Date.now();
-      }, 1000);
-      return () => clearInterval(interval);
-   });
-
    // ── Salida cruda del modelo y mensajes enviados, por archivo ───────────────
    let fileStreamLogs = $state({});
    let fileInputLogs = $state({});
@@ -157,16 +159,29 @@ export function useSrtProgress({ onCancel } = {}) {
       onCancel?.();
    }
 
-   // Al terminar el job, un paso que quedó "activo" pasa a done (o cancelled si falló/canceló).
-   $effect(() => {
-      if (!progress.running) {
-         if (steps.some((s) => s.status === "active")) {
-            steps = steps.map((s) =>
-               s.status === "active" ? { ...s, status: progress.success === false ? "cancelled" : "done" } : s,
-            );
+   // ── Efectos ────────────────────────────────────────────────────────────────
+   // Viven en su propia raíz (no en la del componente): así `createSrtProgress` funciona también
+   // fuera de uno, y `destroy` los corta en los dos casos.
+   const destroyEffects = $effect.root(() => {
+      $effect(() => {
+         if (!progress.running) return;
+         const interval = setInterval(() => {
+            nowTick = Date.now();
+         }, 1000);
+         return () => clearInterval(interval);
+      });
+
+      // Al terminar el job, un paso que quedó "activo" pasa a done (o cancelled si falló/canceló).
+      $effect(() => {
+         if (!progress.running) {
+            if (steps.some((s) => s.status === "active")) {
+               steps = steps.map((s) =>
+                  s.status === "active" ? { ...s, status: progress.success === false ? "cancelled" : "done" } : s,
+               );
+            }
+            cancelling = false;
          }
-         cancelling = false;
-      }
+      });
    });
 
    // ── Listeners ──────────────────────────────────────────────────────────────
@@ -184,7 +199,8 @@ export function useSrtProgress({ onCancel } = {}) {
    window.addEventListener("audiotools:translation:block_input", onBlockInput);
    window.addEventListener("audiotools:translation:system_prompt", onSystemPrompt);
 
-   onDestroy(() => {
+   function destroy() {
+      destroyEffects();
       window.removeEventListener("audiotools:translation:step", onStepEvent);
       window.removeEventListener("audiotools:translation:work_info_stream", onWorkInfoStream);
       window.removeEventListener("audiotools:translation:title_stream", onTitleStream);
@@ -196,7 +212,7 @@ export function useSrtProgress({ onCancel } = {}) {
       window.removeEventListener("audiotools:translation:block_stream", onBlockStream);
       window.removeEventListener("audiotools:translation:block_input", onBlockInput);
       window.removeEventListener("audiotools:translation:system_prompt", onSystemPrompt);
-   });
+   }
 
    return {
       get steps() { return steps; },
@@ -219,5 +235,6 @@ export function useSrtProgress({ onCancel } = {}) {
       get systemPromptSections() { return systemPromptSections; },
       get cancelling() { return cancelling; },
       cancel,
+      destroy,
    };
 }

@@ -2,9 +2,11 @@
    /**
     * PipelineRunView.svelte
     * ───────────────────────
-    * El estado de una ejecución: cada paso con su estado y mensaje, el avance del paso en curso (los
-    * eventos audiotools:* de su job), una matriz archivo × paso, el aviso de cada fallo (con
-    * Reintentar, que retoma desde el primer paso no terminado) y Cancelar.
+    * El estado de una ejecución: cada paso con su estado, mensaje y tiempo, el avance del paso en
+    * curso (los eventos audiotools:* de su job) con su progreso detallado en un modal (el mismo
+    * cuerpo que la vista de la tool), una matriz archivo × paso, el aviso de cada fallo (con
+    * Reintentar, que retoma desde el primer paso no terminado) y Cancelar. El tiempo total es la
+    * suma de los pasos: al reanudar no cuenta la espera entre una corrida y otra.
     *
     * Props:
     *   tools   catálogo indexado por id
@@ -20,8 +22,16 @@
    import ProgressBar from "@shared/ui/ProgressBar.svelte";
    import Spinner from "@shared/ui/Spinner.svelte";
    import PipelineGraph from "./PipelineGraph.svelte";
+   import StepProgressModal from "./StepProgressModal.svelte";
    import { pipelineState } from "./pipelineState.svelte.js";
-   import { RUN_STATE_LABELS, STEP_STATE_LABELS, TOOL_ICONS } from "./pipelineTools.js";
+   import {
+      RUN_STATE_LABELS,
+      STEP_STATE_LABELS,
+      TOOL_ICONS,
+      formatRunTime,
+      runSeconds,
+      stepSeconds,
+   } from "./pipelineTools.js";
 
    let { tools, run = null, goBack } = $props();
 
@@ -44,6 +54,27 @@
    $effect(() => {
       if (!isLive) cancelling = false;
    });
+
+   // ── Tiempos ─────────────────────────────────────────────────────────────────
+   // Mientras corre, el reloj avanza cada segundo; al terminar quedan los tiempos del runner.
+   let nowMs = $state(Date.now());
+   $effect(() => {
+      if (!isLive) return;
+      nowMs = Date.now();
+      const interval = setInterval(() => (nowMs = Date.now()), 1000);
+      return () => clearInterval(interval);
+   });
+   const elapsedOf = (step) => stepSeconds(step, nowMs / 1000);
+   const totalSeconds = $derived(runSeconds(current, nowMs / 1000));
+
+   // ── Progreso detallado ──────────────────────────────────────────────────────
+   // Solo del job que sigue el store `progress` (el del paso en curso, o el último si ya terminó):
+   // si empieza otro paso, el modal se cierra solo. Se recuerda el job (no el paso): al reintentar,
+   // el mismo paso corre con otro job_id y el modal no debe reabrirse solo.
+   let detailJobId = $state(null);
+   const hasDetail = (step) => !!step.job_id && current === pipelineState.run && progress.jobId === step.job_id;
+   const detailIndex = $derived(detailJobId ? (current?.steps.findIndex((s) => s.job_id === detailJobId) ?? -1) : -1);
+   const detailStep = $derived(detailIndex >= 0 && hasDetail(current.steps[detailIndex]) ? current.steps[detailIndex] : null);
 
    // Matriz archivo × paso: las keys de todos los pasos, en orden de aparición.
    const matrix = $derived.by(() => {
@@ -106,6 +137,9 @@
                <span class="flex items-center gap-2 text-sm {STATE_CLASS[current.state] ?? 'text-white/60'}">
                   {#if isLive}<Spinner size={14} />{/if}
                   {RUN_STATE_LABELS[current.state] ?? current.state}
+                  {#if totalSeconds != null}
+                     <span class="text-xs tabular-nums text-white/40" title="Tiempo total de los pasos">· {formatRunTime(totalSeconds)}</span>
+                  {/if}
                   <span class="text-xs text-white/30">· {current.base_folder}</span>
                </span>
                <div class="flex gap-2">
@@ -140,6 +174,7 @@
             <ol class="flex flex-col gap-2" aria-label="Pasos">
                {#each current.steps as step, i (step.id)}
                   {@const done = (step.items ?? []).filter((it) => it.state === "ok" || it.state === "existed").length}
+                  {@const elapsed = elapsedOf(step)}
                   <li class="flex flex-col gap-1.5 rounded-lg border border-white/10 bg-white/5 px-4 py-3">
                      <div class="flex items-center justify-between gap-3">
                         <span class="min-w-0 truncate text-sm text-white/80">
@@ -147,13 +182,21 @@
                         </span>
                         <span class="shrink-0 text-xs {STATE_CLASS[step.state]}">
                            {STEP_STATE_LABELS[step.state] ?? step.state}{step.items?.length ? ` · ${done}/${step.items.length}` : ""}
+                           {#if elapsed != null}<span class="tabular-nums text-white/40" title="Tiempo del paso">· {formatRunTime(elapsed)}</span>{/if}
                         </span>
                      </div>
                      {#if step.message}<span class="break-words text-xs text-white/40">{step.message}</span>{/if}
                      {#if step.state === "running" && step.job_id && progress.jobId === step.job_id}
                         <ProgressBar value={progress.value} running={progress.running} />
-                        <div class="flex justify-end">
-                           <button type="button" class="text-xs text-white/40 hover:text-white" onclick={() => (showLogs = true)}>Ver logs</button>
+                     {/if}
+                     {#if hasDetail(step)}
+                        <div class="flex justify-end gap-4">
+                           <button type="button" class="text-xs text-indigo-300 hover:text-indigo-200" onclick={() => (detailJobId = step.job_id)}>
+                              Ver progreso detallado
+                           </button>
+                           {#if step.state === "running"}
+                              <button type="button" class="text-xs text-white/40 hover:text-white" onclick={() => (showLogs = true)}>Ver logs</button>
+                           {/if}
                         </div>
                      {/if}
                   </li>
@@ -201,4 +244,13 @@
 
 {#if showLogs}
    <LogsModal logs={progress.logs} onClose={() => (showLogs = false)} />
+{/if}
+
+{#if detailStep}
+   <StepProgressModal
+      step={detailStep}
+      toolId={template.steps[detailIndex]?.tool}
+      label={stepLabel(detailStep, detailIndex)}
+      onClose={() => (detailJobId = null)}
+   />
 {/if}

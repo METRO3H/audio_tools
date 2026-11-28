@@ -5,6 +5,7 @@ import { VIDEO_CAPS } from "./pipelineFixtures.js";
 import {
    forEditing,
    forSaving,
+   formatRunTime,
    initialUi,
    moveStep,
    needsRunParams,
@@ -13,6 +14,8 @@ import {
    paramsFromUi,
    producersFor,
    removeNode,
+   runSeconds,
+   stepSeconds,
    summarize,
    uiFromParams,
    uniqueId,
@@ -136,5 +139,38 @@ describe("pipelineTools: estructura", () => {
    it("needsRunParams solo con Translate", () => {
       expect(needsRunParams(asmr())).toBe(true);
       expect(needsRunParams(removeNode(asmr(), "step", "traducir"))).toBe(false);
+   });
+});
+
+describe("pipelineTools: tiempos de una ejecución", () => {
+   it("stepSeconds: terminado mide inicio→fin; en curso, hasta ahora; sin arrancar, null", () => {
+      expect(stepSeconds({ state: "ok", started_at: 100, finished_at: 172.4 }, 999)).toBeCloseTo(72.4);
+      expect(stepSeconds({ state: "running", started_at: 100, finished_at: null }, 130)).toBe(30);
+      expect(stepSeconds({ state: "pending", started_at: null, finished_at: null }, 130)).toBeNull();
+      // Bloqueado sin haber arrancado, o un "en curso" sin fin guardado que ya no corre.
+      expect(stepSeconds({ state: "blocked", started_at: null, finished_at: 120 }, 130)).toBeNull();
+      expect(stepSeconds({ state: "failed", started_at: 100, finished_at: null }, 130)).toBeNull();
+      // Relojes desparejos: nunca negativo.
+      expect(stepSeconds({ state: "running", started_at: 140, finished_at: null }, 130)).toBe(0);
+   });
+
+   it("runSeconds suma los pasos que arrancaron (la espera entre corridas no cuenta)", () => {
+      const run = {
+         steps: [
+            { state: "ok", started_at: 100, finished_at: 160 },
+            { state: "pending", started_at: null, finished_at: null },
+            { state: "running", started_at: 5000, finished_at: null },
+         ],
+      };
+      expect(runSeconds(run, 5010)).toBe(70);
+      expect(runSeconds({ steps: [{ state: "pending", started_at: null }] }, 1)).toBeNull();
+      expect(runSeconds(null, 1)).toBeNull();
+   });
+
+   it("formatRunTime", () => {
+      expect(formatRunTime(0)).toBe("0s");
+      expect(formatRunTime(8.4)).toBe("8s");
+      expect(formatRunTime(185)).toBe("3m 05s");
+      expect(formatRunTime(3725)).toBe("1h 02m");
    });
 });

@@ -74,6 +74,36 @@ export const RUN_STATE_LABELS = {
    cancelled: "Cancelado",
 };
 
+// ── Tiempos de una ejecución ───────────────────────────────────────────────────
+
+/**
+ * Segundos que lleva (o llevó) un paso, según los `started_at`/`finished_at` del runner (epoch en
+ * segundos). Un paso en curso se mide hasta `nowSeconds`; uno que nunca arrancó, o que no tiene
+ * fin registrado sin estar en curso, da null.
+ */
+export function stepSeconds(step, nowSeconds) {
+   if (step?.started_at == null) return null;
+   const end = step.finished_at ?? (step.state === "running" ? nowSeconds : null);
+   return end == null ? null : Math.max(0, end - step.started_at);
+}
+
+/** La suma de los tiempos de los pasos (null si ninguno arrancó). Al reanudar no cuenta la espera. */
+export function runSeconds(run, nowSeconds) {
+   const times = (run?.steps ?? []).map((s) => stepSeconds(s, nowSeconds)).filter((t) => t != null);
+   return times.length ? times.reduce((a, b) => a + b, 0) : null;
+}
+
+/** "8s", "3m 05s", "1h 02m". */
+export function formatRunTime(seconds) {
+   const total = Math.max(0, Math.round(seconds));
+   const h = Math.floor(total / 3600);
+   const m = Math.floor((total % 3600) / 60);
+   const s = total % 60;
+   if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+   if (m > 0) return `${m}m ${String(s).padStart(2, "0")}s`;
+   return `${s}s`;
+}
+
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 // ── Ajustes (ui) por tool ──────────────────────────────────────────────────────

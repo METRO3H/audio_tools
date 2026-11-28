@@ -12,7 +12,7 @@ import PipelineView from "@pipeline/PipelineView.svelte";
 import PipelineEditor from "@pipeline/PipelineEditor.svelte";
 import PipelineLaunch from "@pipeline/PipelineLaunch.svelte";
 import PipelineRunView from "@pipeline/PipelineRunView.svelte";
-import { pipelineState, currentJobId } from "@pipeline/pipelineState.svelte.js";
+import { pipelineState, pipelineProgress, currentJobId } from "@pipeline/pipelineState.svelte.js";
 import { forEditing } from "@pipeline/pipelineTools.js";
 import { appConfig } from "@shared/state/config.svelte.js";
 import { progress } from "@shared/state/progress.svelte.js";
@@ -65,6 +65,30 @@ describe("pipelineState", () => {
 
       emit("audiotools:pipeline:run", { run_id: "run-1", run: { ...run, state: "ok", current_step: null } });
       expect(pipelineState.running).toBe(false);
+   });
+
+   it("un paso de Translate crea el estado de su progreso al arrancar el job; otro paso lo descarta", () => {
+      const run = runSnapshot({ current_step: "traducir" });
+      run.steps[1] = { ...run.steps[1], state: "running", job_id: "pl-1-traducir-1" };
+      emit("audiotools:pipeline:run", { run_id: "run-1", run });
+      const srt = pipelineProgress.srt;
+      expect(srt).not.toBeNull();
+      emit("audiotools:translation:work_info_stream", { text: "Una obra" });
+      expect(srt.workInfoText).toBe("Una obra");
+
+      // El mismo job vuelve a llegar (cada cambio del run se emite entero): no se pierde lo recibido.
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: { ...run, steps: [...run.steps] } });
+      expect(pipelineProgress.srt).toBe(srt);
+
+      const next = structuredClone(run);
+      next.current_step = "video";
+      next.steps[1].state = "ok";
+      next.steps[2] = { ...next.steps[2], state: "running", job_id: "pl-1-video-1" };
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: next });
+      expect(pipelineProgress.srt).toBeNull();
+      // El anterior dejó de escuchar.
+      emit("audiotools:translation:work_info_stream", { text: "Otra" });
+      expect(srt.workInfoText).toBe("Una obra");
    });
 
    it("acumula los avisos de la ejecución actual y descarta los de otra", () => {
@@ -405,5 +429,93 @@ describe("PipelineRunView", () => {
       await fireEvent.click(screen.getByRole("button", { name: /Reintentar/ }));
       await flush();
       expect(screen.getByRole("alert").textContent).toBe("No se encontró esa ejecución.");
+   });
+   // ── Progreso detallado y tiempos ──
+
+   const openDetail = async () => {
+      await fireEvent.click(screen.getByRole("button", { name: "Ver progreso detallado" }));
+      await flush();
+      return screen.getByRole("dialog");
+   };
+
+   function translateRun(job_id = "pl-1-traducir-1") {
+      const run = runSnapshot({ current_step: "traducir" });
+      run.steps[0] = { ...run.steps[0], state: "ok", job_id: "pl-1-transcribir-1", started_at: 900, finished_at: 960 };
+      run.steps[1] = {
+         ...run.steps[1], state: "running", job_id, started_at: 990,
+         items: [
+            { key: "01", input: "t/01.srt", output: "e/01.srt", state: "existed" },
+            { key: "02", input: "t/02.srt", output: "e/02.srt", state: "pending" },
+            { key: "03", input: "t/03.srt", output: "e/03.srt", state: "pending" },
+         ],
+      };
+      return run;
+   }
+
+   it("Translate: el progreso detallado se abre en un modal con lo que llegó antes de abrirlo", async () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: translateRun() });
+      emit("audiotools:translation:step", { step: "work_info", status: "active" });
+      emit("audiotools:translation:work_info_stream", { text: "Texto del work info" });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+
+      const dialog = await openDetail();
+      expect(within(dialog).getByRole("heading").textContent).toContain("2.");
+      expect(within(dialog).getByRole("textbox").value).toBe("Texto del work info");
+      expect(within(dialog).getByRole("button", { name: "Prompt" })).toBeTruthy();
+
+      // La lista de archivos es la del job: sin el que "ya estaba".
+      emit("audiotools:translation:lines", { file_index: 1, lines_done_file: 5, lines_total_file: 10, lines_done_global: 15, lines_total_global: 20 });
+      await fireEvent.click(within(dialog).getByRole("button", { name: /Traducción/ }));
+      await flush();
+      expect(dialog.textContent).toContain("02.srt");
+      expect(dialog.textContent).toContain("03.srt");
+      expect(dialog.textContent).not.toContain("01.srt");
+      expect(dialog.textContent).toContain("15/20 líneas");
+   });
+
+   it("el modal se cierra solo cuando empieza otro job, y no se reabre al reintentar el paso", async () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: liveRun() });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+      const dialog = await openDetail();
+      expect(within(dialog).queryByRole("button", { name: "Prompt" })).toBeNull();
+      emit("audiotools:progress", { job_id: "pl-1-transcribir-1", value: 0.5, file_index: 0, file_progress: 0.5, completed: 0, total: 1 });
+      await flush();
+      expect(dialog.textContent).toContain("50%");
+      expect(dialog.textContent).toContain("02.mp3");
+      expect(dialog.textContent).not.toContain("01.mp3");
+
+      // El mismo paso con otro job (reintento): el modal no sigue mostrando el job viejo ni se reabre.
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: liveRun({ job_id: "pl-1-transcribir-2", attempt: 2 }) });
+      await flush();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("button", { name: "Ver progreso detallado" })).toBeTruthy();
+   });
+
+   it("una ejecución guardada (que no es la del store) no ofrece progreso detallado", async () => {
+      const saved = runSnapshot({ run_id: "run-old", state: "ok" });
+      saved.steps[0] = { ...saved.steps[0], state: "ok", job_id: "pl-old-transcribir-1" };
+      progress.jobId = "pl-old-transcribir-1";
+      render(PipelineRunView, { props: { tools: TOOLS, run: saved, goBack: vi.fn() } });
+      await flush();
+      expect(screen.queryByRole("button", { name: "Ver progreso detallado" })).toBeNull();
+   });
+
+   it("cada paso muestra su tiempo (en vivo mientras corre) y el encabezado la suma", async () => {
+      vi.setSystemTime(1_000_000); // 1000 s
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: translateRun() });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+      const steps = () => within(screen.getByRole("list", { name: "Pasos" })).getAllByRole("listitem");
+      expect(steps()[0].textContent).toContain("1m 00s");
+      expect(steps()[1].textContent).toContain("10s");
+      expect(steps()[2].textContent).not.toMatch(/\d+s/);
+      expect(screen.getByTitle("Tiempo total de los pasos").textContent).toContain("1m 10s");
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await flush();
+      expect(steps()[1].textContent).toContain("15s");
+      expect(screen.getByTitle("Tiempo total de los pasos").textContent).toContain("1m 15s");
    });
 });
