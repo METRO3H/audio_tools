@@ -8,7 +8,8 @@ const bridge = vi.hoisted(() => {
 });
 vi.mock("@shared/services/bridge.svelte.js", () => ({ bridge }));
 
-import TranslateFilenamesView from "@translate/filenames/TranslateFilenamesView.svelte";
+// Se monta desde TranslateView: el modo (esta PC / remoto) se elige ahí, una vez para las tres tools.
+import TranslateView from "@translate/TranslateView.svelte";
 import { progress } from "@shared/state/progress.svelte.js";
 
 const flush = async () => {
@@ -25,9 +26,11 @@ const emit = async (name, detail) => {
 // Lleva la vista hasta la pantalla de progreso: modo local, carpeta con un archivo por traducir,
 // modelo elegido (TranslationSettings toma el primero) y "Traducir nombres".
 async function startRun() {
-   render(TranslateFilenamesView, { props: { goHome: vi.fn() } });
+   render(TranslateView, { props: { goHome: vi.fn() } });
    await flush();
    await fireEvent.click(screen.getByRole("button", { name: /Traducir en esta PC/ }));
+   await flush();
+   await fireEvent.click(screen.getByRole("button", { name: /^Nombres de archivo/ }));
    await flush();
    await fireEvent.click(screen.getByText("Sin seleccionar"));
    await flush();

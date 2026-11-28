@@ -60,7 +60,7 @@
 {#if applyResult}
    <div class="flex h-full flex-col">
       <div class="flex items-center justify-between px-6 py-4 shrink-0">
-         <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={goHome}> ← Inicio </button>
+         <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={goHome}> ← Translate </button>
          <span class="text-xs text-white/30">Translate — Chapters</span>
       </div>
       <main class="flex flex-1 flex-col items-center justify-center px-8">
@@ -82,7 +82,7 @@
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 transition-colors"
                onclick={goHome}
             >
-               Volver al inicio
+               Volver a Translate
             </button>
          </div>
       </main>
@@ -90,7 +90,7 @@
 {:else}
    <div class="flex h-full flex-col">
       <div class="flex items-center justify-between px-6 py-4 shrink-0">
-         <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={goHome}> ← Inicio </button>
+         <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={goHome}> ← Translate </button>
          <span class="text-xs text-white/30">Translate — Chapters · vista previa</span>
       </div>
 

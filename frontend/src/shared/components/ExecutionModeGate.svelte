@@ -15,6 +15,7 @@
     *
     * Props:
     *   title, goHome       el encabezado de la vista
+    *   backLabel           a dónde vuelve "←" (por defecto "Inicio")
     *   target              lo que devuelve useExecutionTarget
     *   remoteTitle, remoteDescription, localTitle, localDescription   los textos de cada tarjeta
     */
@@ -22,11 +23,11 @@
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import Spinner from "@shared/ui/Spinner.svelte";
 
-   let { title, goHome, target, remoteTitle, remoteDescription, localTitle, localDescription } = $props();
+   let { title, goHome, backLabel = undefined, target, remoteTitle, remoteDescription, localTitle, localDescription } = $props();
 </script>
 
 <div class="flex h-full flex-col">
-   <ViewHeader {title} {goHome} />
+   <ViewHeader {title} {goHome} {backLabel} />
 
    <main class="flex flex-1 items-center justify-center px-8">
       <div class="flex w-full max-w-2xl items-stretch gap-6">

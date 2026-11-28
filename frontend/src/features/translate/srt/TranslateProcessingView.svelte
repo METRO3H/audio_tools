@@ -31,7 +31,7 @@
    const finished = $derived(!progress.running && progress.success !== null);
    let showLogs = $state(false);
 
-   // "← Inicio" con una traducción en curso: antes volvía al menú sin cancelar el job, que
+   // "← Translate" con una traducción en curso: antes volvía al menú sin cancelar el job, que
    // seguía corriendo en el backend sin que nadie lo viera. Ahora avisa primero.
    let showLeaveConfirm = $state(false);
 
@@ -53,8 +53,8 @@
 {#if showLeaveConfirm}
    <ConfirmModal
       title="Hay una traducción en curso"
-      message="Si vuelves al inicio ahora, se cancela. ¿Seguro que quieres salir?"
-      confirmLabel="Cancelar y volver al inicio"
+      message="Si vuelves al menú de Translate ahora, se cancela. ¿Seguro que quieres salir?"
+      confirmLabel="Cancelar y volver a Translate"
       cancelLabel="Seguir traduciendo"
       danger
       onConfirm={confirmLeave}
@@ -101,7 +101,7 @@
 <div class="flex h-full flex-col">
    <!-- Header -->
    <header class="flex items-center border-b border-white/5 px-8 py-5 shrink-0">
-      <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={requestGoHome}> ← Inicio </button>
+      <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={requestGoHome}> ← Translate </button>
       <span class="text-white/10 mx-3">/</span>
       <h1 class="text-sm font-semibold flex-1">Translate</h1>
 

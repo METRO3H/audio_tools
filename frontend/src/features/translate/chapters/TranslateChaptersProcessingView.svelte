@@ -60,7 +60,7 @@
 
    let showLogs = $state(false);
 
-   // "← Inicio" con la cola corriendo: mismo criterio que TranslateProcessingView (SRT) — avisa
+   // "← Translate" con la cola corriendo: mismo criterio que TranslateProcessingView (SRT) — avisa
    // antes de cancelar y salir, en vez de abandonar el job corriendo sin que nadie lo vea.
    let showLeaveConfirm = $state(false);
 
@@ -82,8 +82,8 @@
 {#if showLeaveConfirm}
    <ConfirmModal
       title="Hay una traducción en curso"
-      message="Si vuelves al inicio ahora, se cancela. ¿Seguro que quieres salir?"
-      confirmLabel="Cancelar y volver al inicio"
+      message="Si vuelves al menú de Translate ahora, se cancela. ¿Seguro que quieres salir?"
+      confirmLabel="Cancelar y volver a Translate"
       cancelLabel="Seguir traduciendo"
       danger
       onConfirm={confirmLeave}
@@ -97,7 +97,7 @@
 
 <div class="flex h-full flex-col">
    <div class="flex items-center justify-between px-6 py-4 shrink-0">
-      <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={requestGoHome}> ← Inicio </button>
+      <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={requestGoHome}> ← Translate </button>
       <span class="text-xs text-white/30">Translate — Chapters</span>
    </div>
 

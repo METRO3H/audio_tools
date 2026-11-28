@@ -16,7 +16,8 @@
     *   onSelectLanguage   (lang) => void — cambiar de idioma (la vista decide qué más recargar)
     *   value             $bindable: el texto del textarea
     *   dirty             si hay cambios sin guardar (el "· sin guardar" del título)
-    *   onInput           () => void — se llama en cada tecla (para marcar dirty)
+    *   onInput           () => void — opcional: se llama en cada tecla (para marcar dirty si el
+    *                     valor enlazado no lo hace solo, como sí hace useTranslationAssets)
     *   onSave            () => void
     *   onClose           () => void
     */
@@ -44,7 +45,7 @@
 <Modal {onClose} size="5xl" height="max-90" label={title} class="gap-4">
    <div class="flex items-center justify-between">
       <h2 class="text-sm font-semibold text-white">{title} {dirty ? "· sin guardar" : ""}</h2>
-      <button class="text-white/30 hover:text-white transition-colors cursor-pointer" onclick={onClose}>✕</button>
+      <button class="text-white/30 hover:text-white transition-colors cursor-pointer" aria-label="Cerrar" onclick={onClose}>✕</button>
    </div>
 
    {#if description}

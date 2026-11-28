@@ -17,37 +17,74 @@ const flush = async () => {
    await tick();
 };
 
-// Cada sub-tool abre primero su pantalla de "dónde se ejecuta", titulada con su nombre.
-const SUB_TOOLS = [
-   ["Subtítulos .srt", "Translate"],
-   ["Capítulos", "Translate — Chapters"],
-   ["Nombres de archivo", "Translate — Nombres de archivo"],
-];
+const SUB_TOOLS = ["Subtítulos .srt", "Capítulos", "Nombres de archivo"];
+const card = (title) => screen.getByRole("button", { name: new RegExp(`^${title.replace(".", "\\.")}`) });
+const heading = () => screen.getByRole("heading", { level: 1 }).textContent.trim();
 
-describe("TranslateView: menú", () => {
+async function mount() {
+   render(TranslateView, { goHome: vi.fn() });
+   await flush();
+}
+
+async function chooseLocal() {
+   await fireEvent.click(screen.getByRole("button", { name: /Traducir en esta PC/ }));
+   await flush();
+}
+
+describe("TranslateView", () => {
    beforeEach(() => {
       localStorage.clear();
       bridge.list_prompt_languages.mockResolvedValue([]);
-      bridge.get_shared_prompt.mockResolvedValue("");
+      bridge.list_translation_models.mockResolvedValue([]);
+      bridge.check_remote_translation_server.mockResolvedValue({ found: false });
    });
    afterEach(() => {
       cleanup();
       vi.clearAllMocks();
    });
 
-   it("ofrece las tres traducciones como filas", () => {
-      render(TranslateView, { goHome: vi.fn() });
-      const rows = screen.getByRole("list").querySelectorAll("li button");
-      expect([...rows].map((b) => b.querySelector("span.font-semibold").textContent.trim())).toEqual(
-         SUB_TOOLS.map(([title]) => title),
+   it("primero pregunta dónde se ejecuta; después muestra el menú", async () => {
+      await mount();
+      expect(screen.queryByRole("list")).toBeNull();
+      expect(screen.getByRole("button", { name: /Traducir en esta PC/ })).toBeTruthy();
+
+      await chooseLocal();
+      const titles = [...screen.getByRole("list").querySelectorAll("li button")].map((b) =>
+         b.querySelector("span.font-semibold").textContent.trim(),
       );
+      expect(titles).toEqual(SUB_TOOLS);
    });
 
-   it.each(SUB_TOOLS)("la fila %s abre su herramienta", async (title, heading) => {
-      render(TranslateView, { goHome: vi.fn() });
-      await fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${title.replace(".", "\\.")}`) }));
+   it.each(SUB_TOOLS)("%s abre su formulario sin volver a preguntar el modo", async (title) => {
+      await mount();
+      await chooseLocal();
+      await fireEvent.click(card(title));
       await flush();
-      expect(screen.queryByRole("list")).toBeNull();
-      expect(screen.getByRole("heading", { level: 1 }).textContent.trim()).toBe(heading);
+      expect(heading()).toBe(title);
+      expect(screen.queryByRole("button", { name: /Traducir en esta PC/ })).toBeNull();
+      expect(screen.getByRole("button", { name: "← Translate" })).toBeTruthy();
+   });
+
+   it("el modo elegido vale para las tres: al volver al menú y entrar a otra, sigue siendo el mismo", async () => {
+      await mount();
+      await chooseLocal();
+      await fireEvent.click(card("Capítulos"));
+      await flush();
+      await fireEvent.click(screen.getByRole("button", { name: "← Translate" }));
+      await flush();
+      await fireEvent.click(card("Nombres de archivo"));
+      await flush();
+      expect(heading()).toBe("Nombres de archivo");
+   });
+
+   it("cambiar el modo desde una tool lo vuelve a preguntar sin perder la tool", async () => {
+      await mount();
+      await chooseLocal();
+      await fireEvent.click(card("Capítulos"));
+      await flush();
+      await fireEvent.click(screen.getByRole("button", { name: /Cambiar modo/ }));
+      await flush();
+      await chooseLocal();
+      expect(heading()).toBe("Capítulos");
    });
 });

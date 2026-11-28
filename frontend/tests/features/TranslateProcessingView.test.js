@@ -213,26 +213,26 @@ describe("cancelar y salir", () => {
       expect(screen.getByRole("button", { name: "Deteniendo..." }).disabled).toBe(true);
    });
 
-   it("← Inicio sin job corriendo vuelve directo", async () => {
-      await click(screen.getByRole("button", { name: /Inicio/ }));
+   it("← Translate sin job corriendo vuelve directo", async () => {
+      await click(screen.getByRole("button", { name: /Translate/ }));
       expect(goHome).toHaveBeenCalledOnce();
       expect(onCancel).not.toHaveBeenCalled();
    });
 
-   it("← Inicio con el job corriendo pide confirmación; confirmar cancela y vuelve", async () => {
+   it("← Translate con el job corriendo pide confirmación; confirmar cancela y vuelve", async () => {
       progress.running = true;
       await flush();
-      await click(screen.getByRole("button", { name: /Inicio/ }));
+      await click(screen.getByRole("button", { name: /Translate/ }));
       expect(goHome).not.toHaveBeenCalled();
-      await click(screen.getByRole("button", { name: "Cancelar y volver al inicio" }));
+      await click(screen.getByRole("button", { name: "Cancelar y volver a Translate" }));
       expect(onCancel).toHaveBeenCalledOnce();
       expect(goHome).toHaveBeenCalledOnce();
    });
 
-   it("← Inicio con el job corriendo: 'Seguir traduciendo' no hace nada", async () => {
+   it("← Translate con el job corriendo: 'Seguir traduciendo' no hace nada", async () => {
       progress.running = true;
       await flush();
-      await click(screen.getByRole("button", { name: /Inicio/ }));
+      await click(screen.getByRole("button", { name: /Translate/ }));
       await click(screen.getByRole("button", { name: "Seguir traduciendo" }));
       expect(goHome).not.toHaveBeenCalled();
       expect(onCancel).not.toHaveBeenCalled();

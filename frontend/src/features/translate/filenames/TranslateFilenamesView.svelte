@@ -2,22 +2,22 @@
    import { bridge } from "@shared/services/bridge.svelte.js";
    import { progress } from "@shared/state/progress.svelte.js";
    import { useToolRun } from "@shared/state/useToolRun.svelte.js";
-   import { useExecutionTarget } from "@shared/state/useExecutionTarget.svelte.js";
+   import { useTranslationAssets } from "@shared/state/useTranslationAssets.svelte.js";
    import ViewHeader from "@shared/components/ViewHeader.svelte";
    import ExecutionModeGate from "@shared/components/ExecutionModeGate.svelte";
    import TranslationSettings from "@shared/components/TranslationSettings.svelte";
    import Field from "@shared/ui/Field.svelte";
    import Modal from "@shared/ui/Modal.svelte";
-   import PromptEditorModal from "@shared/components/PromptEditorModal.svelte";
+   import TranslationContextBar from "@shared/components/TranslationContextBar.svelte";
    import ConfirmModal from "@shared/ui/ConfirmModal.svelte";
    import Spinner from "@shared/ui/Spinner.svelte";
    import LogsModal from "@shared/components/LogsModal.svelte";
    import { persisted } from "@shared/state/persisted.svelte.js";
 
-   let { goHome } = $props();
+   // target: dónde se ejecuta (lo elige TranslateView, una vez para las tres tools).
+   let { goHome, target } = $props();
 
    const job = useToolRun("run_translate_filenames_preview");
-   const target = useExecutionTarget({ check: () => bridge.check_remote_translation_server() });
 
    // ── Carpeta / escaneo (instantáneo, sin IA — no pasa por el job contract) ────
 
@@ -39,20 +39,10 @@
    // ── Estado ───────────────────────────────────────────────────────────────────
 
    let publisherInfo = $state("");
-   let showInfoModal = $state(false);
 
-   let languages = $state([]);
+   // Idioma de origen, prompt de nombres, glossary y prompt extractor (ver useTranslationAssets).
    const langConfig = persisted("translate_filenames_config", { selectedLanguage: "" });
-   let translationPrompt = $state("");
-   let promptDirty = $state(false);
-   let showPromptModal = $state(false);
-   let glossaryText = $state("");
-   let glossaryDirty = $state(false);
-   let showGlossaryModal = $state(false);
-
-   function languageLabel(lang) {
-      return lang ? lang.charAt(0).toUpperCase() + lang.slice(1) : "";
-   }
+   const assets = useTranslationAssets({ kind: "filenames", config: langConfig });
 
    let models = $state([]);
    let settings = $state(undefined); // lo llena TranslationSettings (bind:settings)
@@ -136,23 +126,6 @@
       job.back();
    }
 
-   // ── Carga inicial (idioma/prompt/glossary — independiente del modo) ─────────
-   // El idioma ya viene de localStorage vía persisted() (langConfig, arriba); acá solo falta
-   // elegir un default si no había nada guardado, y traer prompt/glossary de ESE idioma.
-
-   $effect(() => {
-      (async () => {
-         languages = await bridge.list_prompt_languages();
-         if (languages.length && !langConfig.selectedLanguage) {
-            langConfig.selectedLanguage = languages.includes("japanese") ? "japanese" : languages[0];
-            translationPrompt = await bridge.get_translation_prompt(langConfig.selectedLanguage, "filenames");
-            glossaryText = await bridge.get_glossary(langConfig.selectedLanguage);
-            promptDirty = false;
-            glossaryDirty = false;
-         }
-      })();
-   });
-
    // ── Lista de modelos ─────────────────────────────────────────────────────────
    $effect(() => {
       if (target.mode === "local") {
@@ -198,30 +171,6 @@
       return parts[parts.length - 1] || p;
    }
 
-   // ── Idioma / prompt / glosario ──────────────────────────────────────────────
-
-   async function onSelectLanguage(lang) {
-      langConfig.selectedLanguage = lang;
-      translationPrompt = await bridge.get_translation_prompt(lang, "filenames");
-      glossaryText = await bridge.get_glossary(lang);
-      promptDirty = false;
-      glossaryDirty = false;
-   }
-   function onPromptEdit() {
-      promptDirty = true;
-   }
-   async function savePrompt() {
-      await bridge.save_translation_prompt(langConfig.selectedLanguage, "filenames", translationPrompt);
-      promptDirty = false;
-   }
-   function onGlossaryEdit() {
-      glossaryDirty = true;
-   }
-   async function saveGlossary() {
-      await bridge.save_glossary(langConfig.selectedLanguage, glossaryText);
-      glossaryDirty = false;
-   }
-
    // ── Ejecutar ─────────────────────────────────────────────────────────────────
 
    async function run() {
@@ -235,8 +184,8 @@
       await job.start({
          files: scannedFiles,
          raw_publisher_info: publisherInfo,
-         base_prompt: translationPrompt,
-         glossary: glossaryText,
+         base_prompt: assets.prompt,
+         glossary: assets.glossary,
          model: settings.selectedModel,
          n_gpu_layers: settings.nGpuLayers,
          n_ctx: settings.nCtx,
@@ -245,7 +194,7 @@
       });
    }
 
-   // "← Inicio" con la traducción en curso: mismo criterio que SRT/Chapters.
+   // "← Translate" con la traducción en curso: mismo criterio que SRT/Chapters.
    let showLeaveConfirm = $state(false);
    function requestGoHome() {
       if (progress.running) {
@@ -282,65 +231,12 @@
 {#if showLeaveConfirm}
    <ConfirmModal
       title="Hay una traducción en curso"
-      message="Si vuelves al inicio ahora, se cancela. ¿Seguro que quieres salir?"
-      confirmLabel="Cancelar y volver al inicio"
+      message="Si vuelves al menú de Translate ahora, se cancela. ¿Seguro que quieres salir?"
+      confirmLabel="Cancelar y volver a Translate"
       cancelLabel="Seguir traduciendo"
       danger
       onConfirm={confirmLeave}
       onCancel={() => (showLeaveConfirm = false)}
-   />
-{/if}
-
-{#if showInfoModal}
-   <Modal onClose={() => (showInfoModal = false)} size="xl" height="max-85" label="Info del publisher" class="gap-4">
-      <div class="flex items-center justify-between">
-         <h2 class="text-sm font-semibold text-white">Info del publisher</h2>
-         <button class="text-white/30 hover:text-white transition-colors cursor-pointer" aria-label="Cerrar" onclick={() => (showInfoModal = false)}>✕</button>
-      </div>
-      <textarea
-         bind:value={publisherInfo}
-         rows="16"
-         placeholder="Pega la descripción / ficha del trabajo (opcional)"
-         class="w-full resize-y rounded-lg border border-white/10 bg-white/5 px-3 py-2
-            text-xs text-white outline-none focus:border-indigo-500/50 transition-colors"
-      ></textarea>
-      <div class="flex justify-end">
-         <button
-            class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 transition-colors"
-            onclick={() => (showInfoModal = false)}
-         >
-            Listo
-         </button>
-      </div>
-   </Modal>
-{/if}
-
-{#if showPromptModal}
-   <PromptEditorModal
-      title="Prompt"
-      {languages}
-      selectedLanguage={langConfig.selectedLanguage}
-      {onSelectLanguage}
-      bind:value={translationPrompt}
-      dirty={promptDirty}
-      onInput={onPromptEdit}
-      onSave={savePrompt}
-      onClose={() => (showPromptModal = false)}
-   />
-{/if}
-
-{#if showGlossaryModal}
-   <PromptEditorModal
-      title="Glossary"
-      description="Términos fijos por idioma, compartidos entre .srt, chapters y filenames — se inyectan solos en el prompt final."
-      {languages}
-      selectedLanguage={langConfig.selectedLanguage}
-      {onSelectLanguage}
-      bind:value={glossaryText}
-      dirty={glossaryDirty}
-      onInput={onGlossaryEdit}
-      onSave={saveGlossary}
-      onClose={() => (showGlossaryModal = false)}
    />
 {/if}
 
@@ -377,8 +273,9 @@
 
 {#if target.mode === null}
    <ExecutionModeGate
-      title="Translate — Nombres de archivo"
+      title="Nombres de archivo"
       {goHome}
+      backLabel="Translate"
       {target}
       remoteTitle="Traducir en remoto"
       remoteDescription="Usa el server mediador de la red para traducir sin cargar el modelo en esta PC."
@@ -388,7 +285,7 @@
 {:else if job.processing && !previewData}
    <div class="flex h-full flex-col">
       <div class="flex items-center justify-between px-6 py-4 shrink-0">
-         <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={requestGoHome}> ← Inicio </button>
+         <button class="text-white/30 hover:text-white transition-colors text-sm" onclick={requestGoHome}> ← Translate </button>
          <div class="flex items-center gap-2">
             {#if progress.running}<Spinner size={14} duration="1.5s" />{/if}
             <button
@@ -444,7 +341,7 @@
 {:else if job.processing && previewData}
    {#if applyResult}
       <div class="flex h-full flex-col">
-         <ViewHeader title="Translate — Resultado" {goHome} />
+         <ViewHeader title="Nombres de archivo: resultado" {goHome} backLabel="Translate" />
          <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
             <div class="flex w-full max-w-2xl flex-1 flex-col gap-4">
                <h2 class="text-sm font-semibold text-white shrink-0">
@@ -496,7 +393,7 @@
       </div>
    {:else}
       <div class="flex h-full flex-col">
-         <ViewHeader title="Translate — Seleccionar renombres" {goHome} />
+         <ViewHeader title="Nombres de archivo: elegir renombres" {goHome} backLabel="Translate" />
          <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
             <div class="flex w-full max-w-3xl flex-1 flex-col gap-4">
                <div class="flex items-center justify-between shrink-0">
@@ -596,7 +493,11 @@
    {/if}
 {:else}
    <div class="flex h-full flex-col">
-      <ViewHeader title={target.mode === "remote" ? "Translate — Nombres de archivo (remoto)" : "Translate — Nombres de archivo"} {goHome} />
+      <ViewHeader
+         title={target.mode === "remote" ? "Nombres de archivo (remoto)" : "Nombres de archivo"}
+         {goHome}
+         backLabel="Translate"
+      />
 
       <main class="flex flex-1 flex-col items-center overflow-y-auto px-8 py-10">
          <div class="flex w-full max-w-lg flex-col gap-5">
@@ -642,30 +543,7 @@
                remoteNoModelsHint="Este mediador no tiene ningún .gguf copiado en translation_models/ todavía."
             />
 
-            <!-- Info publisher + Prompt + Glossary -->
-            <div class="grid grid-cols-3 gap-2">
-               <button
-                  class="flex items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-left transition-all hover:border-white/20 cursor-pointer"
-                  onclick={() => (showInfoModal = true)}
-               >
-                  <span class="text-white/60 truncate">Info</span>
-                  <span class="{publisherInfo.trim() ? 'text-emerald-400' : 'text-white/30'} shrink-0 ml-2">{publisherInfo.trim() ? "✓" : "—"}</span>
-               </button>
-               <button
-                  class="flex items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-left transition-all hover:border-white/20 cursor-pointer"
-                  onclick={() => (showPromptModal = true)}
-               >
-                  <span class="text-white/60 truncate">Prompt</span>
-                  <span class="text-white/30 shrink-0 ml-2 truncate">{languageLabel(langConfig.selectedLanguage)}{promptDirty ? " ·" : ""}</span>
-               </button>
-               <button
-                  class="flex items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-left transition-all hover:border-white/20 cursor-pointer"
-                  onclick={() => (showGlossaryModal = true)}
-               >
-                  <span class="text-white/60 truncate">Glossary</span>
-                  <span class="text-white/30 shrink-0 ml-2 truncate">{languageLabel(langConfig.selectedLanguage)}{glossaryDirty ? " ·" : ""}</span>
-               </button>
-            </div>
+            <TranslationContextBar {assets} bind:publisherInfo infoPlaceholder="Pega la descripción / ficha del trabajo (opcional)" />
 
             <button
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
