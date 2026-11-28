@@ -218,3 +218,12 @@ def test_host_reads_the_filenames_prompt_and_renames_with_the_tool(api, tmp_path
     old.write_text("x", encoding="utf-8")
     result = host.apply_renames([(str(old), "Track.mp3")])
     assert result["renamed"] == [{"old": str(old), "new": str(tmp_path / "Track.mp3")}]
+
+
+def test_preview_and_run_accept_chosen_folders(api, tmp_path):
+    base = tmp_path / "obra"
+    noisy(base / "fotos" / "a.png")
+    tpl = image_only_template()
+    out = api.preview_pipeline(tpl, str(base), None, {"img": "fotos"})
+    assert out["sources"]["img"]["folder"] == "fotos" and len(out["sources"]["img"]["files"]) == 1
+    assert "error" in api.run_pipeline({"template": tpl, "base_folder": str(base), "folders": {"img": "../x"}})

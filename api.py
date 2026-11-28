@@ -750,20 +750,23 @@ class AudioToolsAPI:
         except Exception as exc:  # noqa: BLE001
             return {"error": describe_error(exc)}
 
-    def preview_pipeline(self, template: dict, base_folder: str, overrides: dict | None = None) -> dict:
+    def preview_pipeline(self, template: dict, base_folder: str, overrides: dict | None = None,
+                         folders: dict | None = None) -> dict:
         """
         Vista previa con los archivos de la carpeta base: {"sources", "steps", "issues"} (ver
-        core/pipeline/validate.py::preview). Nunca lanza: {"error": "mensaje"} si la forma no vale.
-        No escribe nada.
+        core/pipeline/validate.py::preview). `folders` (opcional): {source_id: carpeta relativa}
+        elegida a mano en lugar de la de la regla. Nunca lanza: {"error": "mensaje"} si la forma no
+        vale. No escribe nada.
         """
         try:
-            return pipeline_preview(_parse_pipeline(template), base_folder, overrides, host=_PipelineHost(self))
+            return pipeline_preview(_parse_pipeline(template), base_folder, overrides, host=_PipelineHost(self),
+                                    folders=folders)
         except Exception as exc:  # noqa: BLE001
             return {"error": describe_error(exc)}
 
     def run_pipeline(self, options: dict) -> dict:
         """
-        Arranca un pipeline. options: {template, base_folder, run_params?, overrides?, run_id?}.
+        Arranca un pipeline. options: {template, base_folder, run_params?, overrides?, folders?, run_id?}.
         Retorna de inmediato {"run_id"} y el avance llega por audiotools:pipeline:run (el estado
         completo, en cada cambio) y audiotools:pipeline:alert (cuando un paso falla); los pasos emiten
         además sus propios audiotools:* con su job_id. Si la vista previa tiene errores no arranca.
@@ -778,12 +781,13 @@ class AudioToolsAPI:
             run_params = options.get("run_params") or {}
             if not isinstance(run_params, dict) or not all(isinstance(v, str) for v in run_params.values()):
                 raise ValueError("Los parámetros de la ejecución deben ser textos.")
-            check = pipeline_preview(template, base_folder, overrides, host=_PipelineHost(self))
+            folders = options.get("folders") or {}
+            check = pipeline_preview(template, base_folder, overrides, host=_PipelineHost(self), folders=folders)
             if has_errors(check["issues"]):
                 first = next(i for i in check["issues"] if i["level"] == "error")
                 raise ValueError("El pipeline tiene errores: " + first["message"])
             run_id = options.get("run_id") or new_run_id()
-            self._pipeline.start(template, base_folder, run_params, overrides, run_id)
+            self._pipeline.start(template, base_folder, run_params, overrides, run_id, folders)
             return {"run_id": run_id}
         except Exception as exc:  # noqa: BLE001
             return {"error": describe_error(exc)}

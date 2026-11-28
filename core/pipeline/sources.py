@@ -4,8 +4,8 @@ core/pipeline/sources.py
 Qué archivos toma cada fuente de la carpeta base. Solo lee el disco; no escribe nada.
 
 Reglas (ver model.SOURCE_RULES):
-    audio · voice   audios/noSe si existe y tiene audios; si no, audios
-    audio · final   audios/se si existe y tiene audios; si no, audios
+    audio · voice   audios/noSe (o audios/SEなし, audios/SE無し) si tiene audios; si no, audios
+    audio · final   audios/se (o audios/SEあり, audios/SE有り) si tiene audios; si no, audios
     audio · all     audios
     video · videos  videos
     image · images  la imagen más liviana de images/ (sin las '_opt'): una sola, la de fondo
@@ -13,6 +13,10 @@ Reglas (ver model.SOURCE_RULES):
     * · folder      todos los archivos del tipo en <carpeta> (relativa a la base)
 
 Nada es recursivo. Los nombres de carpeta no distinguen mayúsculas (Windows).
+
+Carpeta elegida a mano (`folder` de resolve_source, la "Cambiar carpeta…" de la pantalla de
+ejecución): reemplaza la de la regla solo en esa ejecución. Se toman los archivos del tipo de esa
+carpeta; con la regla "images" (la imagen de fondo), igual se toma una sola, la más liviana.
 """
 
 from __future__ import annotations
@@ -21,11 +25,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import formats
-from core.pipeline.model import Source
+from core.pipeline.model import Source, safe_relative_folder
 from core.pipeline.registry import Artifact, file_key
 from util.image_optimizer import OPT_SUFFIX, SUPPORTED_EXTS as IMAGE_EXTS
 
 SUBTITLE_EXTS = {".srt", ".vtt"}
+
+# Las carpetas de cada variante, en orden de preferencia: la convención y sus nombres habituales en
+# las obras japonesas ("SEなし" = sin efectos de sonido).
+VARIANT_FOLDERS = {
+    "voice": ("audios/noSe", "audios/SEなし", "audios/SE無し"),
+    "final": ("audios/se", "audios/SEあり", "audios/SE有り"),
+}
 
 
 def _exts(kind: str) -> set[str]:
@@ -69,14 +80,25 @@ def _artifact(path: Path, kind: str) -> Artifact:
     return Artifact(str(path), kind, file_key(path), attrs)
 
 
-def resolve_source(source: Source, base_folder: str | Path) -> ResolvedSource:
+def _lightest(images: list[Path]) -> list[Path]:
+    return [min(images, key=lambda f: (f.stat().st_size, f.name))] if images else []
+
+
+def resolve_source(source: Source, base_folder: str | Path, folder: str | None = None) -> ResolvedSource:
     base = Path(base_folder)
     kind = source.kind
 
-    if source.rule in ("voice", "final"):
-        preferred = "audios/noSe" if source.rule == "voice" else "audios/se"
-        files = _files(base / preferred, kind)
-        folder = preferred if files else "audios"
+    if folder:
+        files = _files(base / folder, kind)
+        if source.rule == "images":
+            files = _lightest(files)
+    elif source.rule in ("voice", "final"):
+        folder, files = "audios", []
+        for candidate in VARIANT_FOLDERS[source.rule]:
+            files = _files(base / candidate, kind)
+            if files:
+                folder = candidate
+                break
         if not files:
             files = _files(base / "audios", kind)
     elif source.rule == "all":
@@ -87,14 +109,35 @@ def resolve_source(source: Source, base_folder: str | Path) -> ResolvedSource:
         files = _files(base / folder, kind)
     elif source.rule == "images":
         folder = "images"
-        images = _files(base / folder, kind)
-        files = [min(images, key=lambda f: (f.stat().st_size, f.name))] if images else []
+        files = _lightest(_files(base / folder, kind))
     else:  # folder
         folder = source.folder
         files = _files(base / folder, kind)
 
     error = None if files else f"No hay archivos en ./{folder}"
     return ResolvedSource(source, folder, [_artifact(f, kind) for f in files], error)
+
+
+def parse_folders(folders, sources) -> dict[str, str]:
+    """
+    Las carpetas elegidas a mano: {source_id: carpeta relativa a la base}. ValueError (con el nombre
+    de la fuente) si una no es relativa o la fuente no existe.
+    """
+    if folders is None:
+        return {}
+    if not isinstance(folders, dict):
+        raise ValueError("Las carpetas elegidas deben ser un objeto.")
+    by_id = {s.id: s for s in sources}
+    out = {}
+    for sid, raw in folders.items():
+        src = by_id.get(sid)
+        if src is None:
+            raise ValueError(f"La fuente «{sid}» no existe.")
+        try:
+            out[sid] = safe_relative_folder(raw)
+        except ValueError as exc:
+            raise ValueError(f"Fuente «{src.label}»: {exc}") from None
+    return out
 
 
 def apply_override(resolved: ResolvedSource, paths: list[str] | None) -> ResolvedSource:

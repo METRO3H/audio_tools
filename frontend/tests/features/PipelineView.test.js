@@ -460,7 +460,7 @@ describe("PipelineLaunch", () => {
    it("muestra qué toma cada fuente y qué hará cada paso", async () => {
       mountLaunch();
       await settle();
-      expect(bridge.preview_pipeline).toHaveBeenCalledWith(expect.objectContaining({ id: "asmr" }), "C:/Obra", {});
+      expect(bridge.preview_pipeline).toHaveBeenCalledWith(expect.objectContaining({ id: "asmr" }), "C:/Obra", {}, {});
       expect(screen.getAllByText("01.mp3", { selector: "span" })).toHaveLength(2); // voz y final
       expect(screen.getByText(/1 ya hecho\(s\), se omitirán/)).toBeTruthy();
       expect(screen.getByText("portada.png")).toBeTruthy(); // todas las imágenes del slideshow
@@ -517,6 +517,68 @@ describe("PipelineLaunch", () => {
       progress.running = true;
       await flush();
       expect(screen.getByRole("button", { name: "Ejecutar pipeline" }).disabled).toBe(true);
+   });
+
+   it("Cambiar carpeta… usa otra carpeta para esa fuente (descarta su selección) y se ejecuta con ella", async () => {
+      bridge.pick_folder.mockResolvedValue("C:\\Obra\\MP3\\SEなし");
+      bridge.run_pipeline.mockResolvedValue({ run_id: "run-9" });
+      mountLaunch();
+      await settle();
+      await fireEvent.click(screen.getAllByRole("checkbox")[1]); // una selección manual de la fuente voz
+      await settle();
+      expect(bridge.preview_pipeline.mock.calls.at(-1)[2]).toEqual({ voz: [VOZ[0]] });
+
+      await fireEvent.click(screen.getByRole("button", { name: "Cambiar la carpeta de Audios voz (sin SFX)" }));
+      await settle();
+      expect(bridge.pick_folder).toHaveBeenCalledWith("C:/Obra");
+      const [, , overrides, folders] = bridge.preview_pipeline.mock.calls.at(-1);
+      expect(folders).toEqual({ voz: "MP3/SEなし" });
+      expect(overrides).toEqual({});
+      expect(screen.getByText(/elegida a mano/)).toBeTruthy();
+
+      await fireEvent.click(screen.getByRole("button", { name: "Ejecutar pipeline" }));
+      await flush();
+      expect(bridge.run_pipeline.mock.calls[0][0].folders).toEqual({ voz: "MP3/SEなし" });
+
+      await fireEvent.click(screen.getByRole("button", { name: "Volver a la carpeta de la regla: Audios voz (sin SFX)" }));
+      await settle();
+      expect(bridge.preview_pipeline.mock.calls.at(-1)[3]).toEqual({});
+   });
+
+   it("mientras se lee una carpeta, la fuente muestra un spinner (y nunca los archivos de la carpeta anterior)", async () => {
+      let resolve;
+      bridge.preview_pipeline.mockImplementation(() => new Promise((r) => (resolve = r)));
+      mountLaunch();
+      await settle();
+      expect(screen.getAllByRole("status").length).toBe(3); // las tres fuentes, al cargar
+      resolve(previewResult());
+      await settle();
+      expect(screen.queryAllByRole("status")).toHaveLength(0);
+      expect(screen.getAllByText("01.mp3", { selector: "span" })).toHaveLength(2);
+
+      bridge.pick_folder.mockResolvedValue("C:\\Obra\\MP3\\SEなし");
+      await fireEvent.click(screen.getByRole("button", { name: "Cambiar la carpeta de Audios voz (sin SFX)" }));
+      await settle();
+      expect(screen.getAllByRole("status")).toHaveLength(1);
+      expect(screen.getAllByText("01.mp3", { selector: "span" })).toHaveLength(1); // solo la fuente final
+      expect(screen.queryByText("02.mp3")).toBeNull();
+
+      const next = previewResult();
+      next.sources.voz = { id: "voz", folder: "MP3/SEなし", files: ["C:/Obra/MP3/SEなし/A.mp3"], error: null };
+      resolve(next);
+      await settle();
+      expect(screen.queryAllByRole("status")).toHaveLength(0);
+      expect(screen.getByText("A.mp3")).toBeTruthy();
+   });
+
+   it("una carpeta fuera de la carpeta base no se acepta", async () => {
+      bridge.pick_folder.mockResolvedValue("D:\\Otra");
+      mountLaunch();
+      await settle();
+      await fireEvent.click(screen.getByRole("button", { name: "Cambiar la carpeta de Audios voz (sin SFX)" }));
+      await settle();
+      expect(screen.getByRole("alert").textContent).toContain("dentro de la carpeta base");
+      expect(bridge.preview_pipeline.mock.calls.at(-1)[3]).toEqual({});
    });
 });
 

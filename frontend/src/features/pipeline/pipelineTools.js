@@ -37,8 +37,8 @@ export const KIND_ICONS = { audio: "🎵", video: "🎞️", image: "🖼️", s
 /** Reglas de las fuentes, por tipo (mismas que core/pipeline/model.py::SOURCE_RULES). */
 export const SOURCE_RULES = {
    audio: [
-      { value: "voice", label: "Voz: audios/noSe (o audios)" },
-      { value: "final", label: "Final: audios/se (o audios)" },
+      { value: "voice", label: "Voz: audios/noSe o SEなし (o audios)" },
+      { value: "final", label: "Final: audios/se o SEあり (o audios)" },
       { value: "all", label: "Todos: audios" },
       { value: "folder", label: "Otra carpeta…" },
    ],

@@ -44,7 +44,7 @@ from core.jobs import describe_error
 from core.pipeline import renames
 from core.pipeline.model import Template, parse_ref
 from core.pipeline.registry import TOOLS, Artifact, Context, PlanItem, join_keys
-from core.pipeline.sources import apply_override, resolve_source
+from core.pipeline.sources import apply_override, parse_folders, resolve_source
 from core.pipeline.model import parse_template
 from core.pipeline.registry import REMOTE_TOOLS, TOOL_PORTS
 from core.pipeline.validate import accepted, optional_only
@@ -118,13 +118,18 @@ class PipelineRunner:
 
     # ── Arranque ───────────────────────────────────────────────────────────────
 
-    def start(self, template: Template, base_folder: str, run_params: dict, overrides: dict, run_id: str) -> dict:
-        """Prepara la ejecución (fuentes resueltas) y arranca el hilo. Devuelve el estado inicial."""
+    def start(self, template: Template, base_folder: str, run_params: dict, overrides: dict, run_id: str,
+              folders: dict | None = None) -> dict:
+        """
+        Prepara la ejecución (fuentes resueltas) y arranca el hilo. Devuelve el estado inicial.
+        `folders`: {source_id: carpeta relativa} elegida a mano en lugar de la de la regla.
+        """
         if self.running:
             raise ValueError("Ya hay un pipeline en ejecución.")
+        folders = parse_folders(folders, template.sources)
         sources = {}
         for src in template.sources:
-            resolved = apply_override(resolve_source(src, base_folder), (overrides or {}).get(src.id))
+            resolved = apply_override(resolve_source(src, base_folder, folders.get(src.id)), (overrides or {}).get(src.id))
             sources[src.id] = {
                 "folder": resolved.folder,
                 "artifacts": [a.to_dict() for a in resolved.artifacts],

@@ -33,7 +33,7 @@ from core.models import (
 from core.pipeline.model import Template, parse_ref
 from core.pipeline import renames
 from core.pipeline.registry import FIRST_ONLY_TOOLS, TOOLS, Artifact, Context, join_keys
-from core.pipeline.sources import apply_override, resolve_source
+from core.pipeline.sources import apply_override, parse_folders, resolve_source
 
 _OPTIONS = {
     "optimize_image": OptimizeImageOptions,
@@ -188,9 +188,11 @@ def accepted(artifacts: list[Artifact], port) -> list[Artifact]:
     return [a for a in artifacts if a.attrs.get("format", Path(a.path).suffix.lower().lstrip(".")) in port.formats]
 
 
-def preview(template: Template, base_folder: str, overrides: dict | None = None, host=None) -> dict:
+def preview(template: Template, base_folder: str, overrides: dict | None = None, host=None,
+            folders: dict | None = None) -> dict:
     """
-    La vista previa de una ejecución. `overrides`: {source_id: [rutas]} (la selección manual).
+    La vista previa de una ejecución. `overrides`: {source_id: [rutas]} (la selección manual);
+    `folders`: {source_id: carpeta relativa} (la carpeta elegida a mano, en lugar de la regla).
     `host` (opcional): con él se planifican de verdad los pasos que solo dependen de fuentes.
     """
     issues = static_issues(template)
@@ -200,10 +202,15 @@ def preview(template: Template, base_folder: str, overrides: dict | None = None,
         return {"sources": {}, "steps": {}, "issues": issues}
 
     overrides = overrides or {}
+    try:
+        folders = parse_folders(folders, template.sources)
+    except ValueError as exc:
+        issues.append(_issue("error", str(exc)))
+        folders = {}
     used = {parse_ref(ref)[1] for s in template.steps for ref in s.inputs.values() if ref.startswith("source:")}
     resolved = {}
     for src in template.sources:
-        r = resolve_source(src, base)
+        r = resolve_source(src, base, folders.get(src.id))
         try:
             r = apply_override(r, overrides.get(src.id))
         except ValueError as exc:
