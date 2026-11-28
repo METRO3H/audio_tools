@@ -29,12 +29,11 @@ const settle = async (ms = 250) => {
 
 function planFor(options) {
    return {
-      output_dir: "C:/Proj/videos/subtitled",
+      output_dir: "C:/Proj/videos",
       language: options.language,
       files: options.pairs.map((p, i) => ({
          index: i, name: p.video.split("/").pop(), path: p.video, subtitle: p.subtitle,
-         duration: 60, output: `C:/Proj/videos/subtitled/${p.video.split("/").pop()}`,
-         output_name: p.video.split("/").pop(), exists: false,
+         duration: 60, output: p.video, output_name: p.video.split("/").pop(),
       })),
       total_duration: 60 * options.pairs.length,
    };
@@ -112,22 +111,30 @@ describe("EmbedSubtitlesView", () => {
       expect(JSON.parse(localStorage.getItem("embed_subtitles_config")).subtitleSubfolder).toBe("spanish");
    });
 
-   it("pide el plan con los pares, el idioma, la subcarpeta y las duraciones", async () => {
+   it("pide el plan con los pares, el idioma y las duraciones (sin carpeta de salida)", async () => {
       await chooseFolder();
       await settle();
       expect(bridge.plan_embed_subtitles).toHaveBeenLastCalledWith({
          base_folder: "C:/Proj",
          pairs: PAIRS,
          language: "eng",
-         output_subfolder: null,
          durations: [60, 60],
       });
       expect(runButton().disabled).toBe(false);
+      expect(screen.queryByLabelText("Subcarpeta de salida")).toBeNull();
+      expect(screen.getByText(/La pista se agrega al propio video/)).toBeTruthy();
 
       await fireEvent.change(screen.getByLabelText("Idioma de la pista"), { target: { value: "spa" } });
-      await fireEvent.input(screen.getByLabelText("Subcarpeta de salida"), { target: { value: "subs" } });
       await settle();
-      expect(bridge.plan_embed_subtitles.mock.calls.at(-1)[0]).toMatchObject({ language: "spa", output_subfolder: "subs" });
+      expect(bridge.plan_embed_subtitles.mock.calls.at(-1)[0]).toMatchObject({ language: "spa" });
+   });
+
+   it("una subcarpeta guardada por la versión anterior no se envía", async () => {
+      localStorage.setItem("embed_subtitles_config", JSON.stringify({ subtitleSubfolder: "english", language: "eng", outputSubfolder: "subtitled" }));
+      await mount();
+      await chooseFolder();
+      await settle();
+      expect(bridge.plan_embed_subtitles.mock.calls.at(-1)[0]).not.toHaveProperty("output_subfolder");
    });
 
    it("quitar un par lo saca del plan", async () => {

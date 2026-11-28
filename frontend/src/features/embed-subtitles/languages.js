@@ -12,5 +12,3 @@ export const EMBED_SUBTITLE_LANGUAGES = [
    { value: "ita", label: "Italiano" },
    { value: "rus", label: "Ruso" },
 ];
-
-export const EMBED_DEFAULT_SUBFOLDER = "subtitled";

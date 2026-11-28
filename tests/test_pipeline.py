@@ -92,8 +92,12 @@ def _out(tool, path, opts):
     if tool == "translate":
         return base / "transcriptions" / opts["output_subfolder"] / f"{p.stem}.srt"
     if tool == "embed_subtitles":
-        return base / "videos" / (opts.get("output_subfolder") or "subtitled") / f"{p.stem}.mp4"
+        return p  # escribe en el propio video
     raise AssertionError(tool)
+
+
+# Lo que el FakeHost deja en un video al "incrustarle" la pista (has_subtitles lo reconoce).
+EMBEDDED = "video con subtítulos"
 
 
 class FakeHost:
@@ -139,7 +143,7 @@ class FakeHost:
             for inp, out in self._rows(tool, opts):
                 if Path(inp).stem in self.fail_inputs.get(tool, set()):
                     continue
-                touch(out, SRT)
+                touch(out, EMBEDDED if tool == "embed_subtitles" else SRT)
             error = self.run_error.get(tool)
             detail = {"job_id": opts["job_id"], "success": error is None, "cancelled": False}
             if error:
@@ -163,6 +167,9 @@ class FakeHost:
 
     def duration(self, path):
         return 10.0
+
+    def has_subtitles(self, path):
+        return Path(path).is_file() and Path(path).read_text(encoding="utf-8") == EMBEDDED
 
     def translation_assets(self, language):
         return (f"prompt-{language}", f"glossary-{language}")
@@ -440,7 +447,9 @@ def test_the_asmr_pipeline_runs_every_step_in_order_with_the_right_options(tmp_p
     pairs = opts["embed_subtitles"]["pairs"]
     assert [(Path(p["video"]).name, Path(p["subtitle"]).parent.name) for p in pairs] == [("01.mp4", "english"), ("02.mp4", "english")]
     assert all(c[1]["job_id"].startswith("pl-") for c in host.calls)
-    assert (tmp_path / "videos" / "subtitled" / "01.mp4").exists()
+    # Los subtítulos van en el propio video: ni copia ni carpeta aparte.
+    assert host.has_subtitles(tmp_path / "videos" / "01.mp4")
+    assert not (tmp_path / "videos" / "subtitled").exists()
 
 
 def test_every_change_is_published_and_saved(tmp_path):
@@ -689,6 +698,57 @@ def test_video_completeness_checks_the_duration(tmp_path):
     assert check(item, H(99.0)) and check(item, H(101.5))
     assert not check(item, H(40.0))
     assert not check(PlanItem("a.mp3", str(tmp_path / "nope.mp4"), {"duration": 100}), H(100))
+
+
+def test_embedding_in_place_only_redoes_the_videos_without_a_track(tmp_path):
+    asmr_folder(tmp_path)
+    run_pipeline(tmp_path, asmr())
+    # Se rehace el video 02 (queda sin pista): solo ese vuelve a pasar por Incrustar.
+    touch(tmp_path / "videos" / "02.mp4", "video nuevo, sin pista")
+    run, host, _, _ = run_pipeline(tmp_path, asmr(), store=PipelineStore(tmp_path / "_store2"))
+    assert run["state"] == OK
+    assert [Path(p["video"]).name for p in dict(host.calls)["embed_subtitles"]["pairs"]] == ["02.mp4"]
+    assert host.has_subtitles(tmp_path / "videos" / "02.mp4")
+
+
+def test_a_second_run_with_every_video_subtitled_skips_the_embedding(tmp_path):
+    asmr_folder(tmp_path)
+    run_pipeline(tmp_path, asmr())
+    run, host, _, _ = run_pipeline(tmp_path, asmr(), store=PipelineStore(tmp_path / "_store2"))
+    assert states(run)["subtitulos"] == SKIPPED
+    assert "embed_subtitles" not in [t for t, _ in host.calls]
+
+
+def test_a_saved_template_with_the_old_output_subfolder_still_runs(tmp_path):
+    asmr_folder(tmp_path)
+    t = asmr()
+    embed = next(s for s in t["steps"] if s["tool"] == "embed_subtitles")
+    embed["params"]["output_subfolder"] = "subtitled"
+    assert errors(static_issues(parse(t))) == []
+    run, host, _, _ = run_pipeline(tmp_path, t)
+    assert run["state"] == OK
+    assert "output_subfolder" not in dict(host.calls)["embed_subtitles"]
+
+
+def test_embed_completeness_checks_for_a_subtitle_track(tmp_path):
+    out = touch(tmp_path / "v.mp4")
+    item = PlanItem(str(out), str(out), {"duration": 100})
+
+    class H:
+        def __init__(self, has):
+            self.has = has
+
+        def has_subtitles(self, p):
+            if isinstance(self.has, Exception):
+                raise self.has
+            return self.has
+
+    check = TOOLS["embed_subtitles"].is_complete
+    assert check(item, H(True))
+    assert not check(item, H(False))
+    assert not check(item, H(RuntimeError("ffprobe roto")))
+    assert not check(item, None)
+    assert not check(PlanItem("x", str(tmp_path / "nope.mp4"), {}), H(True))
 
 
 # ── Store ─────────────────────────────────────────────────────────────────────

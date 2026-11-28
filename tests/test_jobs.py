@@ -168,6 +168,57 @@ def test_failed_run_reports_done_false_without_error_and_stops(monkeypatch):
     assert max(d["completed"] for d in progress) == 1  # el 2º archivo nunca se completó
 
 
+def test_finalize_runs_only_after_each_successful_command(monkeypatch):
+    calls = []
+    cmds = [
+        FfmpegCommand(args=["a"], label="a", finalize=lambda: calls.append("a")),
+        FfmpegCommand(args=["b"], label="b", finalize=lambda: calls.append("b")),
+    ]
+    log, _ = run_with_real_runner(monkeypatch, cmds, [True, False])
+    assert calls == ["a"]  # el 2º falló: su temporal no reemplaza nada
+    assert log[-1][1]["success"] is False
+
+
+def test_a_failing_finalize_fails_the_job_but_the_rest_still_runs(monkeypatch):
+    calls = []
+
+    def broken():
+        raise ValueError("No se pudo reemplazar «a»")
+
+    cmds = [
+        FfmpegCommand(args=["a"], label="a", finalize=broken),
+        FfmpegCommand(args=["b"], label="b", finalize=lambda: calls.append("b")),
+    ]
+    log, _ = run_with_real_runner(monkeypatch, cmds, [True, True])
+    assert calls == ["b"]
+    assert ("audiotools:log", {"job_id": "job-1", "message": "[error] No se pudo reemplazar «a»"}) in log
+    assert log[-1][1] == {
+        "job_id": "job-1", "tool": "diverge", "success": False, "cancelled": False,
+        "error": "No se pudo reemplazar «a»",
+    }
+
+
+def test_cleanup_runs_before_done_whatever_the_outcome(monkeypatch):
+    for outcomes in ([True, True], [True, False]):
+        runner = FFmpegRunner("ffmpeg")
+        results = iter(outcomes)
+        monkeypatch.setattr(runner, "_run_single", lambda *a, **k: next(results))
+        order, finished = [], threading.Event()
+
+        def emit(name, detail):
+            order.append(name)
+            if name == "audiotools:done":
+                finished.set()
+
+        def cleanup():
+            order.append("cleanup")
+            raise OSError("no importa: el done sale igual")
+
+        run_ffmpeg_commands(runner, commands(), JobEvents(emit, "diverge", "j"), cleanup=cleanup)
+        assert finished.wait(5)
+        assert order[-2:] == ["cleanup", "audiotools:done"]
+
+
 def test_no_commands_is_an_error_not_a_silent_success():
     log, emit = recorder()
     events = JobEvents(emit, "diverge", "j1")

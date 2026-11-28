@@ -9,6 +9,7 @@ tool a través de un `host`:
     host.cancel_tools() -> None                    cancela el job en curso
     host.observe(fn) -> remove                     fn(event, detail) por cada evento de las tools
     host.duration(path) -> float                   ffprobe
+    host.has_subtitles(path) -> bool               ffprobe: ¿tiene alguna pista de subtítulos?
     host.translation_assets(lang) -> (prompt, glossary)
     host.best_encoder() -> str
     host.remote_target(kind) -> dict               {"mode": "remote", host, port}; ValueError si no hay

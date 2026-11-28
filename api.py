@@ -65,6 +65,7 @@ from core.actions.embed_subtitles import (
     SUBTITLE_EXTS,
     EmbedSubtitlesAction,
     pair_by_stem,
+    remove_temps,
     resolve_embed_subtitles,
 )
 from core.transcription import options as whisper_options
@@ -84,7 +85,7 @@ from core.jobs import (
     run_ffmpeg_prepared,
     run_ffmpeg_single,
 )
-from core.media_info import get_duration, get_chapters
+from core.media_info import get_duration, get_chapters, has_subtitle_stream
 from core.models import (
     MergeOptions,
     DivergeOptions,
@@ -199,6 +200,9 @@ class _PipelineHost:
 
     def duration(self, path) -> float:
         return get_duration(config.FFPROBE_BIN, Path(path))
+
+    def has_subtitles(self, path) -> bool:
+        return has_subtitle_stream(config.FFPROBE_BIN, Path(path))
 
     def translation_assets(self, language: str) -> tuple[str, str]:
         return (
@@ -656,15 +660,15 @@ class AudioToolsAPI:
 
     def plan_embed_subtitles(self, options: dict) -> dict:
         """
-        Qué va a producir Incrustar subtítulos, sin ejecutarlo: por cada video, su subtítulo, su
-        duración y el video que se escribirá (y si ya existe y se sobrescribirá).
+        Qué va a hacer Incrustar subtítulos, sin ejecutarlo: por cada video, su subtítulo y su
+        duración. La salida es el propio video (se modifica en su sitio).
 
         Opciones (claves snake_case; ver core/models.py::EmbedSubtitlesOptions): las mismas que
         run_embed_subtitles, sin job_id. Conviene enviar `durations` para no lanzar ffprobe.
 
         Nunca lanza: devuelve {"error": "mensaje"} si algo falla; si todo va bien,
-            {"output_dir", "language", "total_duration",
-             "files": [{index, name, path, subtitle, subtitle_name, duration, output, output_name, exists}]}
+            {"output_dir" (carpeta del primer video), "language", "total_duration",
+             "files": [{index, name, path, subtitle, subtitle_name, duration, output, output_name}]}
         No crea carpetas ni escribe nada.
         """
         try:
@@ -677,8 +681,8 @@ class AudioToolsAPI:
 
     def run_embed_subtitles(self, options: dict) -> None:
         """
-        Agrega a cada video su subtítulo como pista soft (sin recodificar), en
-        <base_folder>/videos/<output_subfolder>/<nombre>.mp4. Retorna de inmediato: el avance llega
+        Agrega a cada video su subtítulo como pista soft (sin recodificar), en el propio video
+        (reemplaza las pistas de subtítulos que tuviera). Retorna de inmediato: el avance llega
         por los eventos audiotools:start/log/progress/done (todos con job_id). Cualquier error llega
         como audiotools:done con success=false y error, nunca como excepción.
 
@@ -693,8 +697,7 @@ class AudioToolsAPI:
             opts = EmbedSubtitlesOptions.from_dict(options)
             plan = resolve_embed_subtitles(opts, lambda path: get_duration(config.FFPROBE_BIN, path))
             commands = EmbedSubtitlesAction().build_commands(plan)
-            plan.output_dir.mkdir(parents=True, exist_ok=True)
-            run_ffmpeg_commands(self._ffmpeg, commands, events)
+            run_ffmpeg_commands(self._ffmpeg, commands, events, cleanup=lambda: remove_temps(plan))
 
     # — Pipeline ————————————————————————————————————————————————————————————
 
@@ -986,14 +989,18 @@ class AudioToolsAPI:
         }
 
     def open_file(self, file_path: str) -> None:
-        """Abre el archivo con la aplicación predeterminada del sistema."""
+        """Abre el archivo (o la carpeta) con la aplicación predeterminada del sistema."""
         import os
-        os.startfile(file_path)
+        os.startfile(os.path.normpath(file_path))
 
     def open_folder(self, file_path: str) -> None:
-        """Abre la carpeta que contiene el archivo y lo selecciona."""
+        """
+        Abre la carpeta que contiene el archivo y lo selecciona. La ruta se normaliza: el Explorador
+        no entiende "C:/a/b" (con barras normales abre otra carpeta).
+        """
+        import os
         import subprocess
-        subprocess.Popen(['explorer', '/select,', file_path])
+        subprocess.Popen(['explorer', '/select,', os.path.normpath(file_path)])
 
     def get_chapters_for_file(self, file_path: str) -> list[dict]:
         """

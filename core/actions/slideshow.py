@@ -2,7 +2,8 @@
 core/actions/slideshow.py
 -------------------------
 El fondo "slideshow" de Audio→Video: las imágenes se suceden con un fundido suave y, mientras se ve
-cada una, un zoom lento con un leve desplazamiento (efecto Ken Burns).
+cada una, un movimiento lento (efecto Ken Burns) que alterna acercar, desplazar a la derecha, alejar
+y desplazar a la izquierda.
 
 Para que no tarde una eternidad con audios de una hora, el slideshow NO se codifica a lo largo de
 todo el audio: se genera UNA vez un clip corto que recorre todas las imágenes y vuelve a la primera
@@ -11,7 +12,12 @@ recodificar (`-stream_loop -1 ... -c:v copy`). El clip es el mismo para todos lo
 
 Cómo queda el loop sin salto: se arma la secuencia S1 … SN S1 (la primera imagen otra vez al final)
 con fundidos entre cada par, y se recorta desde T (la duración del fundido) hasta N·(D−T)+T. El
-primer y el último cuadro son el mismo: S1 en su segundo T, sin fundido.
+primer y el último cuadro son el mismo: S1 en su segundo T.
+
+Por qué `perspective` y no `zoompan`: zoompan recorta en posiciones y tamaños ENTEROS (y, en YUV
+4:2:0, de a 2 píxeles), así que un movimiento lento avanza a escalones (varios cuadros quietos y
+un salto), que se ve como una cámara que tiembla. `perspective` interpola con precisión de subpíxel:
+cada cuadro avanza la fracción de píxel que le toca.
 
     loop_duration(n, D, T) = n·(D − T)
     build_loop_args(...)   los argumentos de ffmpeg que generan el clip
@@ -24,14 +30,16 @@ from pathlib import Path
 
 FIT_MODES = ("blur", "crop")
 
-# Zoom total a lo largo de cada imagen (1.0 → 1.0 + ZOOM): sutil a propósito.
+# Zoom máximo (1.0 → 1.0 + ZOOM): sutil a propósito. Con 1920 px de ancho, el desplazamiento
+# lateral recorre ~175 px a lo largo de la imagen.
 ZOOM = 0.10
-# zoompan redondea la posición a píxeles enteros: trabajar sobre la imagen al doble de tamaño hace
-# que el movimiento se vea suave en vez de "a saltitos".
-_OVERSAMPLE = 2
-# Un keyframe por segundo: al cortar el clip copiado al largo del audio, el video se pasa como
-# mucho un segundo (con -c:v copy solo se puede cortar en keyframes).
-_GOP_SECONDS = 1
+# Un keyframe cada 10 s. Lo que ocupa el video depende casi solo de esto y de la calidad: con un
+# keyframe por segundo el clip ocupaba ~70 % más. Cortar el clip copiado al largo del audio no
+# necesita keyframes (solo empezar), así que espaciarlos no alarga los videos.
+_GOP_SECONDS = 10
+# Fondo difuminado: se calcula a la mitad de tamaño (es borroso igual) y se estira; es mucho más
+# barato que difuminar a tamaño completo y se ve igual.
+_BLUR_SIGMA_AT_HALF = 10
 
 
 def loop_duration(count: int, slide_seconds: float, transition_seconds: float) -> float:
@@ -43,24 +51,38 @@ def _size(resolution: str) -> tuple[int, int]:
     return int(w), int(h)
 
 
-def _motion(index: int, frames: int, motion: bool) -> tuple[str, str, str]:
-    """(z, x, y) de zoompan para la imagen `index`: zoom lento y el paneo alterna de dirección."""
-    if not motion:
-        return "1", "0", "0"
-    progress = f"(on/{max(frames - 1, 1)})"
-    z = f"1+{ZOOM}*{progress}"
-    free_x = "(iw-iw/zoom)"
-    free_y = "(ih-ih/zoom)"
+def _window(index: int, frames: int) -> tuple[str, str, str]:
+    """
+    (zoom, x, y) de la ventana visible para la imagen `index`, como expresiones de `perspective`
+    (W, H = tamaño del cuadro; `in` = número de cuadro). La ventana mide W/zoom × H/zoom y su
+    esquina superior izquierda está en (x, y). Todo es lineal en el tiempo: velocidad constante.
+    """
+    p = f"(in/{max(frames - 1, 1)})"
     pattern = index % 4
-    if pattern == 0:      # hacia la derecha
-        x, y = f"{free_x}*{progress}", f"{free_y}/2"
-    elif pattern == 1:    # hacia la izquierda
-        x, y = f"{free_x}*(1-{progress})", f"{free_y}/2"
-    elif pattern == 2:    # hacia abajo
-        x, y = f"{free_x}/2", f"{free_y}*{progress}"
-    else:                 # hacia arriba
-        x, y = f"{free_x}/2", f"{free_y}*(1-{progress})"
+    if pattern == 0:      # acercar, centrado
+        z = f"(1+{ZOOM}*{p})"
+        x = f"((W-W/{z})/2)"
+    elif pattern == 1:    # desplazar hacia la derecha
+        z = f"{1 + ZOOM:g}"
+        x = f"((W-W/{z})*{p})"
+    elif pattern == 2:    # alejar, centrado
+        z = f"(1+{ZOOM}*(1-{p}))"
+        x = f"((W-W/{z})/2)"
+    else:                 # desplazar hacia la izquierda
+        z = f"{1 + ZOOM:g}"
+        x = f"((W-W/{z})*(1-{p}))"
+    y = f"((H-H/{z})/2)"
     return z, x, y
+
+
+def _motion_filter(index: int, frames: int) -> str:
+    """`perspective` que lleva la ventana de `_window` a todo el cuadro, en cada cuadro."""
+    z, x, y = _window(index, frames)
+    right, bottom = f"{x}+W/{z}", f"{y}+H/{z}"
+    return (
+        f"perspective=x0='{x}':y0='{y}':x1='{right}':y1='{y}':"
+        f"x2='{x}':y2='{bottom}':x3='{right}':y3='{bottom}':interpolation=cubic:eval=frame"
+    )
 
 
 def build_filter(
@@ -76,7 +98,6 @@ def build_filter(
     if count < 1:
         raise ValueError("El slideshow necesita al menos una imagen.")
     w, h = _size(resolution)
-    big_w, big_h = w * _OVERSAMPLE, h * _OVERSAMPLE
     frames = round(slide_seconds * fps)
     parts: list[str] = []
 
@@ -84,22 +105,24 @@ def build_filter(
         # 1) La imagen ocupando todo el cuadro: recortada, o entera sobre un fondo difuminado de sí misma.
         if fit == "crop":
             parts.append(
-                f"[{i}:v]scale={big_w}:{big_h}:force_original_aspect_ratio=increase,"
-                f"crop={big_w}:{big_h},setsar=1[f{i}]"
+                f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
+                f"crop={w}:{h},setsar=1[f{i}]"
             )
         else:
+            half_w, half_h = max(w // 2, 2), max(h // 2, 2)
             parts.append(
                 f"[{i}:v]split[a{i}][b{i}];"
-                f"[a{i}]scale={big_w}:{big_h}:force_original_aspect_ratio=increase,crop={big_w}:{big_h},"
-                f"gblur=sigma=40[bg{i}];"
-                f"[b{i}]scale={big_w}:{big_h}:force_original_aspect_ratio=decrease[fg{i}];"
+                f"[a{i}]scale={half_w}:{half_h}:force_original_aspect_ratio=increase,crop={half_w}:{half_h},"
+                f"gblur=sigma={_BLUR_SIGMA_AT_HALF},scale={w}:{h}[bg{i}];"
+                f"[b{i}]scale={w}:{h}:force_original_aspect_ratio=decrease[fg{i}];"
                 f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1[f{i}]"
             )
-        # 2) Zoom/paneo: un cuadro de entrada → `frames` cuadros de salida al tamaño final.
-        z, x, y = _motion(i, frames, motion)
+        # 2) La imagen repetida `frames` veces, con el movimiento. 4:4:4 mientras se interpola (el
+        #    color no se mueve a saltos). xfade exige un frame rate constante y declarado: se fija
+        #    después del recorte.
+        moving = f",{_motion_filter(i, frames)}" if motion else ""
         parts.append(
-            f"[f{i}]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={fps},"
-            # xfade exige un frame rate constante y declarado: se fija después del recorte.
+            f"[f{i}]format=yuv444p,loop=loop={frames - 1}:size=1,setpts=N/{fps}/TB{moving},"
             f"trim=end_frame={frames},setpts=PTS-STARTPTS,fps={fps},format=yuv420p[s{i}]"
         )
 
@@ -135,8 +158,8 @@ def build_loop_args(
     video_args: list[str],
 ) -> list[str]:
     """
-    Argumentos (sin el binario) que generan el clip en loop. `video_args`: codec, calidad y preset del
-    encoder elegido (los arma audio_to_video, igual que para la imagen fija).
+    Argumentos (sin el binario) que generan el clip en loop. `video_args`: codec, calidad y preset
+    (los arma audio_to_video).
     """
     inputs: list[str] = []
     for image in images:

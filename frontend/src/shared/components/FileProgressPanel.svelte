@@ -6,6 +6,9 @@
     * estado y tiempo, barra, error/aviso del job, la lista de archivos y (con `enableFileLogs`) el
     * modal con los mensajes de cada archivo. Todo sale del store `progress`.
     *
+    * Si el job tiene un paso previo compartido (`progress.prepare`, p. ej. el clip del slideshow),
+    * se muestra como una fila propia arriba de la lista; mientras corre, los archivos esperan.
+    *
     * Lo usan ProcessingView (cada tool sola) y el modal de detalle del Pipeline.
     *
     * Props:
@@ -26,6 +29,7 @@
 
    function fileStatus(index) {
       if (progress.success === true || index < progress.completed) return "Completado";
+      if (progress.preparing) return "En espera";
       if (index === progress.fileIndex && progress.success === false) {
          return progress.cancelled ? "Cancelado" : "Finalizado con error";
       }
@@ -45,11 +49,12 @@
    }
 
    function isFileActive(i) {
-      if (!progress.running) return false;
+      if (!progress.running || progress.preparing) return false;
       return i === progress.fileIndex;
    }
 
    function fileProgress(i) {
+      if (progress.preparing && progress.success !== true) return i < progress.completed ? 1 : null;
       if (progress.success === false) {
          if (i < progress.completed) return 1;
          if (i === progress.fileIndex) return progress.fileProgress;
@@ -158,6 +163,16 @@
    style="scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.1) transparent;"
 >
    <div class="flex flex-col gap-2 pr-1">
+      {#if progress.prepare}
+         <div data-testid="prepare-row">
+            <FileInfoRow
+               name={progress.prepare.label}
+               progress={progress.prepare.value}
+               active={progress.running && progress.preparing}
+               done={!progress.preparing}
+            />
+         </div>
+      {/if}
       {#each fileInfos as file, i (file.name)}
          <FileInfoRow
             name={file.name}

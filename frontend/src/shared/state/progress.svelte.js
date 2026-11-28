@@ -4,8 +4,8 @@
  * Estado global de progreso para cualquier operación en curso.
  *
  * Escucha los CustomEvents que api.py emite via evaluate_js():
- *   audiotools:start     { job_id, tool, total }                (tools con contrato core/jobs.py)
- *   audiotools:progress  { value: float 0..1, ... }
+ *   audiotools:start     { job_id, tool, total, prepare? }      (tools con contrato core/jobs.py)
+ *   audiotools:progress  { value: float 0..1, ..., prepare_progress? }
  *   audiotools:log       { message: string }
  *   audiotools:file      { index: int, done: bool, started_at?: float, elapsed?: float }
  *   audiotools:done      { success: bool, cancelled?: bool, elapsed?: float, error?: string, warning?: string }
@@ -29,6 +29,9 @@
  *   progress.jobId      // string | null (lo asigna useToolRun)
  *   progress.files      // { index: int, done: bool }[]
  *   progress.fileLogs   { [file_index]: string[] }  (logs por archivo; los lee ProcessingView con enableFileLogs)
+ *   progress.prepare    { label: string, value: 0..1 } | null  (un paso previo que comparten todos los
+ *                       archivos, p. ej. el clip del slideshow; value 1 = terminado)
+ *   progress.preparing  bool (el paso previo está en curso: ningún archivo empezó todavía)
  *   progress.reset()    // limpia para una nueva operación
  */
 
@@ -51,6 +54,11 @@ export const progress = $state({
    error: null,
    cancelled: false,
    warning: null,
+   prepare: null,
+
+   get preparing() {
+      return this.prepare !== null && this.prepare.value < 1;
+   },
 
    reset() {
       this.value = 0;
@@ -69,6 +77,7 @@ export const progress = $state({
       this.error = null;
       this.cancelled = false;
       this.warning = null;
+      this.prepare = null;
    },
 });
 
@@ -87,6 +96,7 @@ if (typeof window !== "undefined") {
    window.addEventListener("audiotools:start", (/** @type {CustomEvent} */ e) => {
       if (isStale(e.detail)) return;
       progress.total = e.detail.total ?? progress.total;
+      progress.prepare = typeof e.detail.prepare === "string" ? { label: e.detail.prepare, value: 0 } : null;
       if (!progress.startTime) progress.startTime = Date.now();
    });
 
@@ -99,6 +109,11 @@ if (typeof window !== "undefined") {
       progress.fileProgress = e.detail.file_progress ?? progress.fileProgress;
       progress.completed = e.detail.completed ?? progress.completed;
       progress.total = e.detail.total ?? progress.total;
+      if (progress.prepare) {
+         // Sin prepare_progress, el paso previo ya terminó (ver core/jobs.py).
+         const value = e.detail.prepare_progress ?? 1;
+         progress.prepare = { ...progress.prepare, value: Math.max(progress.prepare.value, value) };
+      }
    });
 
    window.addEventListener("audiotools:log", (/** @type {CustomEvent} */ e) => {
@@ -133,6 +148,7 @@ if (typeof window !== "undefined") {
       progress.cancelled = e.detail.cancelled === true;
       progress.warning = e.detail.warning ?? null;
       progress.value = e.detail.success ? 1 : progress.value;
+      if (e.detail.success && progress.prepare) progress.prepare = { ...progress.prepare, value: 1 };
       // Si el backend manda su propio elapsed (medido con su propio reloj,
       // mas preciso), se usa ese en vez de aproximarlo con Date.now() del
       // navegador. Hoy solo run_translate() (.srt) lo manda; el resto de

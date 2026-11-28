@@ -580,35 +580,15 @@ EMBED_SUBTITLE_LANGUAGES = {
     "eng": "Inglés", "spa": "Español", "jpn": "Japonés", "chi": "Chino", "kor": "Coreano",
     "por": "Portugués", "fre": "Francés", "ger": "Alemán", "ita": "Italiano", "rus": "Ruso",
 }
-EMBED_SUBTITLES_DEFAULT_SUBFOLDER = "subtitled"
-_SIMPLE_DRIVE = re.compile(r"^[A-Za-z]:")
-
-
-def _simple_subfolder(raw, key: str, default: str) -> str:
-    """Un solo nombre de carpeta (sin separadores ni rutas); vacío = `default`."""
-    if raw is not None and not isinstance(raw, str):
-        raise ValueError(f"La opción «{key}» debe ser un texto.")
-    text = (raw or "").strip()
-    if not text:
-        return default
-    if "/" in text or "\\" in text or _SIMPLE_DRIVE.match(text) or text in (".", ".."):
-        raise ValueError(f"La opción «{key}» debe ser un solo nombre de carpeta, sin rutas.")
-    clean = sanitize_name(text).rstrip(". ")
-    if not clean:
-        raise ValueError(f"La subcarpeta «{text}» no es un nombre válido.")
-    return clean
-
-
 @dataclass
 class EmbedSubtitlesOptions:
     """
     Opciones de api.run_embed_subtitles / api.plan_embed_subtitles (claves snake_case).
 
-    base_folder       carpeta base: los videos se escriben en <base_folder>/videos/<output_subfolder>
+    base_folder       carpeta base del proyecto (tiene que existir)
     pairs             [{"video": ruta, "subtitle": ruta}, ...] (mínimo 1): a cada video se le agrega
-                      su subtítulo como pista soft (sin recodificar)
+                      su subtítulo como pista soft (sin recodificar), en el propio video
     language          código ISO 639-2 de la pista (EMBED_SUBTITLE_LANGUAGES); por defecto "eng"
-    output_subfolder  un nombre de carpeta dentro de ./videos; vacío = "subtitled"
     durations         duración conocida de cada video (None/0 = se lee con ffprobe)
     job_id            lo genera el frontend (ver core/jobs.py)
     """
@@ -616,7 +596,6 @@ class EmbedSubtitlesOptions:
     base_folder: str
     pairs: list[dict]
     language: str = "eng"
-    output_subfolder: str = EMBED_SUBTITLES_DEFAULT_SUBFOLDER
     durations: list[float | None] | None = None
     job_id: str | None = None
 
@@ -658,9 +637,6 @@ class EmbedSubtitlesOptions:
             base_folder=_require_text(raw, "base_folder"),
             pairs=[{"video": p["video"], "subtitle": p["subtitle"]} for p in pairs],
             language=language,
-            output_subfolder=_simple_subfolder(
-                raw.get("output_subfolder"), "output_subfolder", EMBED_SUBTITLES_DEFAULT_SUBFOLDER
-            ),
             durations=durations,
             job_id=job_id_from(raw),
         )

@@ -19,9 +19,9 @@ Este módulo no conoce a pywebview: `emit` es cualquier callable
 tests con una lista.
 
 Eventos (los nombres `audiotools:*` no cambian; se añaden `start` y `job_id`):
-    audiotools:start     { job_id, tool, total }
+    audiotools:start     { job_id, tool, total, prepare? }
     audiotools:log       { job_id, message }
-    audiotools:progress  { job_id, value, file_index, file_progress, completed, total }
+    audiotools:progress  { job_id, value, file_index, file_progress, completed, total, prepare_progress? }
     audiotools:done      { job_id, tool, success, cancelled, error?, warning?, elapsed? }
 
 Cancelar NO es un error: llega como done{success:false, cancelled:true} y sin
@@ -29,6 +29,11 @@ Cancelar NO es un error: llega como done{success:false, cancelled:true} y sin
 
 `warning` acompaña a un job que terminó bien pero con algo que el usuario debe
 saber (p. ej. el audio se unió pero no se pudieron incrustar los capítulos).
+
+`prepare` / `prepare_progress` (opcionales, ver run_ffmpeg_prepared): un paso previo que comparten
+todos los elementos (p. ej. el clip del slideshow). `prepare` es su nombre para mostrar y llega en
+`start`; `prepare_progress` (0..1) acompaña a cada `progress` mientras ese paso corre. Un `progress`
+sin `prepare_progress` en un job que tiene `prepare` significa que el paso previo ya terminó.
 
 `elapsed` es opcional: el tiempo total medido por el propio backend (más preciso
 que aproximarlo del lado del frontend con Date.now()). Sin él, el frontend cae
@@ -61,12 +66,16 @@ class FfmpegCommand:
               convertir `time=` de ffmpeg en progreso. None/0 = sin progreso fino
     output    archivo que produce (informativo)
     label     nombre corto para mostrar/loguear
+    finalize  se llama (en el hilo del runner) solo si el comando terminó bien, p. ej. para
+              reemplazar el original por el temporal que escribió ffmpeg. Si lanza, ese archivo
+              cuenta como fallido y el job termina con error (los demás comandos siguen)
     """
 
     args: list[str]
     duration: Optional[float] = None
     output: Optional[Path] = None
     label: str = ""
+    finalize: Optional[Callable[[], None]] = None
 
 
 class JobEvents:
@@ -77,11 +86,11 @@ class JobEvents:
         self.tool = tool
         self.job_id = job_id
 
-    def start(self, total: int) -> None:
-        self._emit(
-            "audiotools:start",
-            {"job_id": self.job_id, "tool": self.tool, "total": total},
-        )
+    def start(self, total: int, prepare: Optional[str] = None) -> None:
+        detail: dict[str, Any] = {"job_id": self.job_id, "tool": self.tool, "total": total}
+        if prepare is not None:
+            detail["prepare"] = prepare
+        self._emit("audiotools:start", detail)
 
     def log(self, message: str) -> None:
         self._emit("audiotools:log", {"job_id": self.job_id, "message": message})
@@ -93,18 +102,19 @@ class JobEvents:
         file_progress: float,
         completed: int,
         total: int,
+        prepare_progress: Optional[float] = None,
     ) -> None:
-        self._emit(
-            "audiotools:progress",
-            {
-                "job_id": self.job_id,
-                "value": value,
-                "file_index": file_index,
-                "file_progress": file_progress,
-                "completed": completed,
-                "total": total,
-            },
-        )
+        detail: dict[str, Any] = {
+            "job_id": self.job_id,
+            "value": value,
+            "file_index": file_index,
+            "file_progress": file_progress,
+            "completed": completed,
+            "total": total,
+        }
+        if prepare_progress is not None:
+            detail["prepare_progress"] = prepare_progress
+        self._emit("audiotools:progress", detail)
 
     def done(
         self,
@@ -205,10 +215,17 @@ def _sequential_callbacks(events: JobEvents, total: int):
     return on_log, on_progress, on_file_start, on_file_done
 
 
-def run_ffmpeg_commands(runner, commands: list[FfmpegCommand], events: JobEvents) -> None:
+def run_ffmpeg_commands(
+    runner, commands: list[FfmpegCommand], events: JobEvents, cleanup=None
+) -> None:
     """
     Emite `start` y arranca los comandos, en orden, en el hilo del runner.
     Retorna de inmediato; `log`/`progress`/`done` llegan después por `events`.
+
+    Tras cada comando que termina bien se llama a su `finalize` (si tiene). Si un `finalize`
+    lanza, se loguea, se sigue con el resto y el job termina con done{success:false, error}.
+    `cleanup()` se llama siempre antes del `done` (p. ej. borrar temporales); si falla, el job
+    termina igual.
 
     Lanza ValueError si no hay comandos (dentro de `job_errors` se convierte en
     un error visible).
@@ -218,17 +235,39 @@ def run_ffmpeg_commands(runner, commands: list[FfmpegCommand], events: JobEvents
 
     total = len(commands)
     on_log, on_progress, on_file_start, on_file_done = _sequential_callbacks(events, total)
+    failures: list[str] = []
+
+    def file_done(index: int) -> None:
+        finalize = commands[index].finalize
+        if finalize is not None:
+            try:
+                finalize()
+            except Exception as exc:  # noqa: BLE001 - se reporta en el done
+                message = describe_error(exc)
+                failures.append(message)
+                events.log(f"[error] {message}")
+        on_file_done(index)
+
+    def finish(success: bool) -> None:
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:  # noqa: BLE001 - done debe emitirse pase lo que pase
+                pass
+        if success and failures:
+            extra = f" (y {len(failures) - 1} más)" if len(failures) > 1 else ""
+            events.done(False, error=failures[0] + extra)
+            return
+        events.done(success, cancelled=job_cancelled(runner, success))
 
     events.start(total)
     runner.run_sequential(
         args_list=[c.args for c in commands],
         on_log=on_log,
-        on_done=lambda success: events.done(
-            success, cancelled=job_cancelled(runner, success)
-        ),
+        on_done=finish,
         on_progress=on_progress,
         on_file_start=on_file_start,
-        on_file_done=on_file_done,
+        on_file_done=file_done,
         durations=[c.duration for c in commands],
     )
 
@@ -249,9 +288,10 @@ def run_ffmpeg_prepared(
     Emite `start` (total = len(commands): el comando previo no es un elemento) y ejecuta primero
     `prepare` y después `commands` en orden, todo en el hilo del runner. Retorna de inmediato.
 
-    Mientras corre `prepare`, `progress` avanza de 0 a PREPARE_SHARE con file_index 0 y
-    file_progress 0 (ningún elemento empezó). Después, la misma semántica que run_ffmpeg_commands
-    escalada al resto. `cleanup()` se llama siempre antes del `done` (p. ej. borrar el clip temporal);
+    `start` lleva `prepare` = prepare.label (el nombre del paso previo, para mostrarlo como una fila
+    propia). Mientras corre `prepare`, `progress` avanza de 0 a PREPARE_SHARE con file_index 0,
+    file_progress 0 (ningún elemento empezó) y `prepare_progress` (0..1, el avance del paso previo).
+    Después, la misma semántica que run_ffmpeg_commands escalada al resto, sin `prepare_progress`. `cleanup()` se llama siempre antes del `done` (p. ej. borrar el clip temporal);
     si falla, el job termina igual.
     """
     if not commands:
@@ -298,13 +338,14 @@ def run_ffmpeg_prepared(
             durations=[c.duration for c in commands],
         )
 
-    events.start(total)
-    events.log(f"[{prepare.label or 'preparar'}] Generando...")
+    label = prepare.label or "Paso previo"
+    events.start(total, prepare=label)
+    events.log(f"[{label}] Generando...")
     runner.run(
         args=prepare.args,
         on_log=events.log,
         on_done=after_prepare,
-        on_progress=lambda value: events.progress(share * value, 0, 0, 0, total),
+        on_progress=lambda value: events.progress(share * value, 0, 0, 0, total, prepare_progress=value),
         duration=prepare.duration,
     )
 

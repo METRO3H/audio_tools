@@ -240,3 +240,37 @@ describe("progress store: ramas de start, progress y done", () => {
       expect(progress.elapsed).toBe(0);
    });
 });
+
+describe("progress store: paso previo compartido (clip del slideshow)", () => {
+   const start = () => emit("audiotools:start", { job_id: "J1", tool: "audio_to_video", total: 2, prepare: "Clip" });
+   const step = (extra) =>
+      emit("audiotools:progress", { job_id: "J1", value: 0.4, file_index: 0, file_progress: 0, completed: 0, total: 2, ...extra });
+
+   it("start con prepare lo registra en 0 y deja los archivos esperando", () => {
+      start();
+      expect(progress.prepare).toEqual({ label: "Clip", value: 0 });
+      expect(progress.preparing).toBe(true);
+   });
+
+   it("prepare_progress lo avanza; un progress sin él lo da por terminado", () => {
+      start();
+      step({ prepare_progress: 0.5 });
+      expect(progress.prepare.value).toBe(0.5);
+      expect(progress.preparing).toBe(true);
+      step({});
+      expect(progress.prepare.value).toBe(1);
+      expect(progress.preparing).toBe(false);
+   });
+
+   it("un done con éxito lo completa; un job sin prepare no lo tiene", () => {
+      start();
+      emit("audiotools:done", { job_id: "J1", success: true, cancelled: false });
+      expect(progress.prepare.value).toBe(1);
+      progress.reset();
+      progress.jobId = "J1";
+      progress.running = true;
+      emit("audiotools:start", { job_id: "J1", tool: "diverge", total: 2 });
+      expect(progress.prepare).toBeNull();
+      expect(progress.preparing).toBe(false);
+   });
+});

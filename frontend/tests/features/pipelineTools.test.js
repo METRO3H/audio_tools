@@ -61,12 +61,13 @@ describe("pipelineTools: ajustes ↔ parámetros", () => {
    it("un paso nuevo copia lo último que se usó en la tool, sin enlazarlo", () => {
       localStorage.setItem("transcribe_config", JSON.stringify({ modelSize: "small", language: "zh", basura: 1 }));
       localStorage.setItem("translate_srt_local_config", JSON.stringify({ selectedModel: "x.gguf", nCtx: 2048 }));
-      localStorage.setItem("embed_subtitles_config", JSON.stringify({ language: "spa", outputSubfolder: "" }));
+      // `outputSubfolder` es de cuando la tool escribía una copia: ya no se usa.
+      localStorage.setItem("embed_subtitles_config", JSON.stringify({ language: "spa", outputSubfolder: "subtitled" }));
       const ui = initialUi("transcribe");
       expect(ui).toMatchObject({ modelSize: "small", language: "zh" });
       expect(ui).not.toHaveProperty("basura");
       expect(initialUi("translate").settings).toMatchObject({ selectedModel: "x.gguf", nCtx: 2048, temperature: 0.3 });
-      expect(initialUi("embed_subtitles")).toEqual({ language: "spa", outputSubfolder: "subtitled" });
+      expect(initialUi("embed_subtitles")).toEqual({ language: "spa" });
       ui.modelSize = "tiny";
       expect(JSON.parse(localStorage.getItem("transcribe_config")).modelSize).toBe("small");
    });

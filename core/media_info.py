@@ -21,6 +21,25 @@ def get_duration(ffprobe_path: Path, file: Path) -> float:
     return float(result.stdout.strip())
 
 
+def has_subtitle_stream(ffprobe_path: Path, file: Path) -> bool:
+    """¿El archivo tiene al menos una pista de subtítulos? Un archivo ilegible cuenta como que no."""
+    result = subprocess.run(
+        [
+            str(ffprobe_path),
+            "-v", "error",
+            "-select_streams", "s",
+            "-show_entries", "stream=index",
+            "-of", "csv=p=0",
+            str(file),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        creationflags=NO_WINDOW,
+    )
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
 def get_chapters(ffprobe_path: Path, file: Path) -> list[dict]:
     """
     Retorna los chapters del archivo como lista de dicts:

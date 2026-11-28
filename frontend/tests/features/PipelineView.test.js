@@ -518,4 +518,56 @@ describe("PipelineRunView", () => {
       expect(steps()[1].textContent).toContain("15s");
       expect(screen.getByTitle("Tiempo total de los pasos").textContent).toContain("1m 15s");
    });
+   // ── Resultados ──
+
+   function finishedRun(state = "ok") {
+      const run = runSnapshot({ state, current_step: null, finished_at: 2000 });
+      const out = (dir, key, ext) => ({ path: `C:/Obra/${dir}/${key}.${ext}`, kind: "x", key, attrs: {} });
+      run.steps[0] = { ...run.steps[0], state: "ok", outputs: [out("transcriptions/japanese", "01", "srt")],
+         items: [{ key: "01", input: "a/01.mp3", output: "C:/Obra/transcriptions/japanese/01.srt", state: "ok" }] };
+      run.steps[1] = { ...run.steps[1], state: "skipped", outputs: [out("transcriptions/english", "01", "srt")],
+         items: [{ key: "01", input: "t/01.srt", output: "C:/Obra/transcriptions/english/01.srt", state: "existed" }] };
+      run.steps[2] = { ...run.steps[2], state: "ok", outputs: [out("videos", "01", "mp4")],
+         items: [{ key: "01", input: "a/01.mp3", output: "C:/Obra/videos/01.mp4", state: "ok" }] };
+      run.steps[3] = { ...run.steps[3], state: "failed", outputs: [],
+         items: [{ key: "01", input: "C:/Obra/videos/01.mp4", output: "C:/Obra/videos/01.mp4", state: "failed" }] };
+      return run;
+   }
+
+   it("al terminar: Ver videos abre la carpeta del último paso con salidas y hay carpeta base", async () => {
+      render(PipelineRunView, { props: { tools: TOOLS, run: finishedRun("partial"), goBack: vi.fn() } });
+      await flush();
+      // El último paso (subtítulos) falló sin salidas: el resultado es el de Audio → Video.
+      await fireEvent.click(screen.getByRole("button", { name: "Ver videos" }));
+      expect(bridge.open_folder).toHaveBeenCalledWith("C:/Obra/videos/01.mp4");
+      await fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta base" }));
+      expect(bridge.open_file).toHaveBeenCalledWith("C:/Obra");
+   });
+
+   it("cada paso terminado con salidas abre su carpeta; el que no tiene, no ofrece nada", async () => {
+      render(PipelineRunView, { props: { tools: TOOLS, run: finishedRun(), goBack: vi.fn() } });
+      await flush();
+      const steps = within(screen.getByRole("list", { name: "Pasos" })).getAllByRole("listitem");
+      await fireEvent.click(within(steps[1]).getByRole("button", { name: /^Abrir carpeta/ }));
+      expect(bridge.open_folder).toHaveBeenCalledWith("C:/Obra/transcriptions/english/01.srt");
+      expect(within(steps[3]).queryByRole("button", { name: /^Abrir carpeta/ })).toBeNull();
+   });
+
+   it("en la matriz, un archivo hecho o que ya estaba se abre con un clic; uno fallido no", async () => {
+      render(PipelineRunView, { props: { tools: TOOLS, run: finishedRun(), goBack: vi.fn() } });
+      await flush();
+      const row = screen.getAllByRole("row")[1];
+      await fireEvent.click(within(row).getByRole("button", { name: "Abrir 01.mp4" }));
+      expect(bridge.open_file).toHaveBeenCalledWith("C:/Obra/videos/01.mp4");
+      expect(within(row).getAllByRole("button").length).toBe(3); // ✓, =, ✓; el ✕ no es botón
+      expect(within(row).getAllByRole("cell")[3].textContent.trim()).toBe("✕");
+   });
+
+   it("mientras corre no hay botones de resultados globales", async () => {
+      emit("audiotools:pipeline:run", { run_id: "run-1", run: liveRun() });
+      render(PipelineRunView, { props: { tools: TOOLS, run: null, goBack: vi.fn() } });
+      await flush();
+      expect(screen.queryByRole("button", { name: "Abrir carpeta base" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Ver (videos|resultado)/ })).toBeNull();
+   });
 });

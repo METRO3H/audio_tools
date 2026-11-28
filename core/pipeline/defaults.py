@@ -49,6 +49,6 @@ def asmr_template() -> dict:
              "ui": {}},
             {"id": "subtitulos", "tool": "embed_subtitles", "label": "", "target": "local", "on_existing": "skip",
              "inputs": {"video": "step:video", "subtitle": "step:traducir"},
-             "params": {"language": "eng", "output_subfolder": "subtitled"}, "ui": {}},
+             "params": {"language": "eng"}, "ui": {}},
         ],
     }

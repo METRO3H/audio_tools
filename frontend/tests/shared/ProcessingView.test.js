@@ -205,3 +205,39 @@ describe("ProcessingView: logs por archivo", () => {
    });
 });
 
+
+describe("ProcessingView: paso previo compartido", () => {
+   const files = [
+      { name: "a.mp3", size_mb: 1, duration_seconds: 60 },
+      { name: "b.mp3", size_mb: 1, duration_seconds: 60 },
+   ];
+   const rowOf = (name) => screen.getByText(name).closest("div.rounded-lg");
+
+   it("mientras se genera el clip, su fila avanza y ningún archivo está en proceso", async () => {
+      mount({ fileInfos: files });
+      emit("audiotools:start", { job_id: "J1", tool: "audio_to_video", total: 2, prepare: "Clip del slideshow" });
+      emit("audiotools:progress", { job_id: "J1", value: 0.4, file_index: 0, file_progress: 0, completed: 0, total: 2, prepare_progress: 0.5 });
+      await flush();
+      expect(screen.getByTestId("prepare-row").textContent).toContain("Clip del slideshow");
+      expect(screen.getByTestId("prepare-row").textContent).toContain("50%");
+      expect(rowOf("a.mp3").className).not.toContain("indigo");
+      expect(rowOf("a.mp3").textContent).not.toContain("%");
+   });
+
+   it("terminado el clip, queda marcado y los archivos avanzan normalmente", async () => {
+      mount({ fileInfos: files });
+      emit("audiotools:start", { job_id: "J1", tool: "audio_to_video", total: 2, prepare: "Clip del slideshow" });
+      emit("audiotools:progress", { job_id: "J1", value: 0.9, file_index: 0, file_progress: 0.5, completed: 0, total: 2 });
+      await flush();
+      expect(screen.getByTestId("prepare-row").textContent).toContain("✓");
+      expect(rowOf("a.mp3").className).toContain("indigo");
+      expect(rowOf("a.mp3").textContent).toContain("50%");
+   });
+
+   it("sin paso previo no hay fila extra", async () => {
+      mount({ fileInfos: files });
+      emit("audiotools:start", { job_id: "J1", tool: "diverge", total: 2 });
+      await flush();
+      expect(screen.queryByTestId("prepare-row")).toBeNull();
+   });
+});

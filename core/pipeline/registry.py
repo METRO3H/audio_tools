@@ -137,6 +137,16 @@ def _subtitle_complete(item: PlanItem, host) -> bool:
     return _nonempty(item.output)
 
 
+def _has_subtitles(item: PlanItem, host) -> bool:
+    """Incrustar subtítulos modifica el video en su sitio: está hecho si el video ya tiene la pista."""
+    if not _nonempty(item.output) or host is None:
+        return False
+    try:
+        return bool(host.has_subtitles(Path(item.output)))
+    except Exception:  # noqa: BLE001 - ilegible = incompleto
+        return False
+
+
 def _duration_matches(item: PlanItem, host) -> bool:
     """El video existe y dura lo mismo que su entrada (±2 s o ±2 %): no quedó a medias."""
     if not _nonempty(item.output) or host is None:
@@ -349,17 +359,13 @@ def _build_embed(inputs, params, ctx):
         for v in inputs.get("video", [])
         if v.key in subs_by_key
     ]
+    # `output_subfolder` (de plantillas guardadas antes de que la tool escribiera en el propio
+    # video) ya no existe: se ignora.
     return {
         "base_folder": ctx.base_folder,
         "pairs": pairs,
         "language": params.get("language", "eng"),
-        "output_subfolder": params.get("output_subfolder") or None,
     }
-
-
-def _embed_dir(params):
-    sub = (params.get("output_subfolder") or "subtitled").strip() or "subtitled"
-    return "videos/" + sub.casefold()
 
 
 EMBED_SUBTITLES = ToolDescriptor(
@@ -376,8 +382,8 @@ EMBED_SUBTITLES = ToolDescriptor(
     build=_build_embed,
     plan_items=_simple_items,
     output_attrs=lambda params: {},
-    is_complete=_duration_matches,
-    output_dir=_embed_dir,
+    # Escribe en los videos que recibe (no en una carpeta propia): sin output_dir.
+    is_complete=_has_subtitles,
 )
 
 

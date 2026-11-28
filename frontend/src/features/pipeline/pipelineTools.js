@@ -19,7 +19,6 @@ import {
 } from "@transcribe/transcribeOptions.js";
 import { A2V_DEFAULT_CFG, audioToVideoBackendOptions, resolveAudioToVideo } from "@audio-to-video/audioToVideoOptions.js";
 import { OPTIMIZE_DEFAULT_CFG } from "@optimize-image/optimizeImageOptions.js";
-import { EMBED_DEFAULT_SUBFOLDER } from "@embed-subtitles/languages.js";
 
 export const SCHEMA_VERSION = 1;
 
@@ -118,7 +117,7 @@ const DEFAULT_UI = {
    transcribe: TRANSCRIBE_DEFAULT_CFG,
    audio_to_video: A2V_DEFAULT_CFG,
    optimize_image: OPTIMIZE_DEFAULT_CFG,
-   embed_subtitles: { language: "eng", outputSubfolder: EMBED_DEFAULT_SUBFOLDER },
+   embed_subtitles: { language: "eng" },
    translate: TRANSLATE_DEFAULT_UI,
 };
 
@@ -152,10 +151,7 @@ export function initialUi(tool) {
          return merged(OPTIMIZE_DEFAULT_CFG, persistentConfig.get("optimize_image_config"));
       case "embed_subtitles": {
          const saved = persistentConfig.get("embed_subtitles_config") ?? {};
-         return merged(DEFAULT_UI.embed_subtitles, {
-            language: saved.language,
-            outputSubfolder: saved.outputSubfolder || EMBED_DEFAULT_SUBFOLDER,
-         });
+         return merged(DEFAULT_UI.embed_subtitles, { language: saved.language });
       }
       case "translate": {
          const lang = persistentConfig.get("translate_srt_config") ?? {};
@@ -210,10 +206,7 @@ export function uiFromParams(tool, params = {}) {
       case "optimize_image":
          return merged(OPTIMIZE_DEFAULT_CFG, { maxKb: params.max_kb });
       case "embed_subtitles":
-         return merged(DEFAULT_UI.embed_subtitles, {
-            language: params.language,
-            outputSubfolder: params.output_subfolder || EMBED_DEFAULT_SUBFOLDER,
-         });
+         return merged(DEFAULT_UI.embed_subtitles, { language: params.language });
       case "translate":
          return merged(TRANSLATE_DEFAULT_UI, {
             sourceLanguage: params.source_language,
@@ -255,7 +248,7 @@ export function paramsFromUi(tool, ui, caps, { remote = false } = {}) {
       case "optimize_image":
          return { max_kb: ui.maxKb };
       case "embed_subtitles":
-         return { language: ui.language, output_subfolder: (ui.outputSubfolder ?? "").trim() || EMBED_DEFAULT_SUBFOLDER };
+         return { language: ui.language };
       case "translate":
          return {
             source_language: ui.sourceLanguage,
@@ -286,7 +279,7 @@ export function summarize(tool, params = {}) {
       case "optimize_image":
          return `≤ ${params.max_kb ?? 200} kb`;
       case "embed_subtitles":
-         return [params.language, `videos/${params.output_subfolder || EMBED_DEFAULT_SUBFOLDER}`].join(" · ");
+         return [params.language, "en el propio video"].join(" · ");
       default:
          return "";
    }

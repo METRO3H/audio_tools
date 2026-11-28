@@ -2,9 +2,18 @@
 core/actions/embed_subtitles.py
 -------------------------------
 Tool "Incrustar subtítulos": agrega a cada video su subtítulo como pista *soft* (se puede
-activar/desactivar en el reproductor), sin recodificar audio ni video. La salida es siempre un
-.mp4 con la pista en mov_text, en <base>/videos/<subcarpeta>/<nombre del video>.mp4; el video
-original no se toca.
+activar/desactivar en el reproductor), sin recodificar audio ni video, EN EL PROPIO VIDEO: no se
+crea una copia (sería duplicar gigas por cada video).
+
+Cómo se reemplaza sin arriesgar el original: ffmpeg escribe <video>.part junto al video y, solo si
+termina bien, el .part reemplaza al original (`os.replace`, atómico en el mismo disco). Si falla o se
+cancela, el original queda intacto y el .part se borra.
+
+El video conserva sus pistas de video y audio; las de subtítulos que ya tuviera se reemplazan por la
+nueva (así, volver a incrustar tras retraducir no acumula pistas).
+
+Contenedores: .mp4/.mov (pista mov_text), .mkv (srt) y .webm (webvtt). AVI no admite pistas de
+subtítulos.
 
     pair_by_stem(videos, subtitles)   empareja por nombre (sin extensión, sin mayúsculas)
     resolve_embed_subtitles(opts, get_duration)  comprueba entradas y devuelve el plan
@@ -13,6 +22,7 @@ original no se toca.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -22,14 +32,26 @@ from core.filenames import SAFE_PATH_LIMIT, utf16_len
 from core.jobs import FfmpegCommand
 from core.models import EmbedSubtitlesOptions
 
-VIDEOS_SUBFOLDER = "videos"
-OUTPUT_EXTENSION = ".mp4"
 SUBTITLE_EXTS = {".srt", ".vtt"}
+TEMP_SUFFIX = ".part"
+
+# extensión del video -> (formato de ffmpeg, codec de la pista de subtítulos)
+CONTAINERS: dict[str, tuple[str, str]] = {
+    ".mp4": ("mp4", "mov_text"),
+    ".mov": ("mov", "mov_text"),
+    ".mkv": ("matroska", "srt"),
+    ".webm": ("webm", "webvtt"),
+}
 
 
 def stem_key(path: Path | str) -> str:
     """Clave de emparejamiento: el nombre sin extensión, sin distinguir mayúsculas."""
     return Path(path).stem.casefold()
+
+
+def temp_path(video: Path) -> Path:
+    """Donde ffmpeg escribe antes de reemplazar al original: misma carpeta (mismo disco)."""
+    return video.with_name(video.name + TEMP_SUFFIX)
 
 
 @dataclass(frozen=True)
@@ -75,23 +97,34 @@ class EmbedSubtitlesItem:
     video: Path
     subtitle: Path
     duration: float
-    output: Path
-    exists: bool
 
     @property
     def name(self) -> str:
         return self.video.name
 
+    @property
+    def output(self) -> Path:
+        """El video se modifica en su sitio: la salida ES el video."""
+        return self.video
+
+    @property
+    def temp(self) -> Path:
+        return temp_path(self.video)
+
 
 @dataclass(frozen=True)
 class EmbedSubtitlesPlan:
-    output_dir: Path
     language: str
     files: list[EmbedSubtitlesItem]
 
+    @property
+    def output_dir(self) -> Path | None:
+        """La carpeta del primer video (la que se ofrece abrir al terminar)."""
+        return self.files[0].video.parent if self.files else None
+
     def to_dict(self) -> dict:
         return {
-            "output_dir": str(self.output_dir),
+            "output_dir": str(self.output_dir) if self.output_dir else "",
             "language": self.language,
             "files": [
                 {
@@ -103,7 +136,6 @@ class EmbedSubtitlesPlan:
                     "duration": f.duration,
                     "output": str(f.output),
                     "output_name": f.output.name,
-                    "exists": f.exists,
                 }
                 for f in self.files
             ],
@@ -111,55 +143,47 @@ class EmbedSubtitlesPlan:
         }
 
 
-def _same_file(a: Path, b: Path) -> bool:
-    return str(a.resolve()).casefold() == str(b.resolve()).casefold()
-
-
 def resolve_embed_subtitles(
     opts: EmbedSubtitlesOptions, get_duration: Callable[[Path], float]
 ) -> EmbedSubtitlesPlan:
     """
     Plan sin efectos. Es un error: que no exista la carpeta base, un video o un subtítulo; que el
-    formato no sea compatible; que dos videos den la misma salida; que la salida sea el propio
-    video de entrada; o que la ruta supere el límite seguro de Windows.
+    formato no sea compatible (o el contenedor no admita subtítulos); que el mismo video aparezca dos
+    veces; o que la ruta del temporal supere el límite seguro de Windows.
     """
     base = Path(opts.base_folder)
     if not base.is_dir():
         raise ValueError(f"La carpeta base no existe: {base}")
 
     video_exts = formats.extensions("video")
-    output_dir = base / VIDEOS_SUBFOLDER / opts.output_subfolder
     known = opts.durations or [None] * len(opts.pairs)
 
     items: list[EmbedSubtitlesItem] = []
-    seen: dict[str, Path] = {}
+    seen: set[str] = set()
     for i, (pair, duration) in enumerate(zip(opts.pairs, known)):
         video, subtitle = Path(pair["video"]), Path(pair["subtitle"])
-        if video.suffix.lower() not in video_exts:
+        ext = video.suffix.lower()
+        if ext not in video_exts:
             raise ValueError(f"«{video.name}» no es un video compatible.")
+        if ext not in CONTAINERS:
+            raise ValueError(
+                f"«{video.name}»: el formato {ext} no admite pistas de subtítulos. "
+                "Conviértelo a .mp4 o .mkv."
+            )
         if subtitle.suffix.lower() not in SUBTITLE_EXTS:
             raise ValueError(f"«{subtitle.name}» no es un subtítulo compatible (.srt o .vtt).")
         for path in (video, subtitle):
             if not path.is_file():
                 raise ValueError(f"No se encontró el archivo «{path.name}».")
 
-        output = output_dir / f"{video.stem}{OUTPUT_EXTENSION}"
-        if _same_file(output, video):
+        identity = str(video.resolve()).casefold()
+        if identity in seen:
+            raise ValueError(f"«{video.name}» está dos veces: quita uno de los dos.")
+        seen.add(identity)
+        if utf16_len(str(temp_path(video))) > SAFE_PATH_LIMIT:
             raise ValueError(
-                f"«{video.name}» ya está en la carpeta de salida (videos/{opts.output_subfolder}): "
-                "se sobrescribiría. Elige otra subcarpeta de salida."
-            )
-        earlier = seen.get(output.name.casefold())
-        if earlier is not None:
-            raise ValueError(
-                f"«{earlier.name}» y «{video.name}» darían el mismo video («{output.name}»). "
-                "Quita uno de los dos."
-            )
-        seen[output.name.casefold()] = video
-        if utf16_len(str(output)) > SAFE_PATH_LIMIT:
-            raise ValueError(
-                f"La ruta de «{output.name}» es demasiado larga para Windows "
-                f"(más de {SAFE_PATH_LIMIT} caracteres). Usa una carpeta base más corta."
+                f"La ruta de «{video.name}» es demasiado larga para Windows "
+                f"(más de {SAFE_PATH_LIMIT - len(TEMP_SUFFIX)} caracteres). Usa una carpeta más corta."
             )
 
         if duration is not None and duration > 0:
@@ -173,28 +197,50 @@ def resolve_embed_subtitles(
                     "¿El archivo está dañado o su formato no es compatible?"
                 ) from exc
 
-        items.append(EmbedSubtitlesItem(i, video, subtitle, seconds, output, output.exists()))
+        items.append(EmbedSubtitlesItem(i, video, subtitle, seconds))
 
-    return EmbedSubtitlesPlan(output_dir, opts.language, items)
+    return EmbedSubtitlesPlan(opts.language, items)
+
+
+def replace_original(item: EmbedSubtitlesItem) -> None:
+    """El temporal que escribió ffmpeg pasa a ser el video."""
+    try:
+        os.replace(item.temp, item.video)
+    except OSError as exc:
+        raise ValueError(
+            f"No se pudo reemplazar «{item.name}» (¿está abierto en un reproductor?): {exc}"
+        ) from exc
+
+
+def remove_temps(plan: EmbedSubtitlesPlan) -> None:
+    """Borra los temporales que hayan quedado (un comando que falló o se canceló)."""
+    for item in plan.files:
+        try:
+            item.temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class EmbedSubtitlesAction:
     def build_commands(self, plan: EmbedSubtitlesPlan) -> list[FfmpegCommand]:
-        """Un comando por video. No toca el disco: quien ejecuta crea la carpeta de salida."""
+        """Un comando por video; al terminar bien, el temporal reemplaza al original."""
         return [
             FfmpegCommand(
                 args=self.build_args(item, plan.language),
                 duration=item.duration,
                 output=item.output,
                 label=item.name,
+                finalize=lambda item=item: replace_original(item),
             )
             for item in plan.files
         ]
 
     @staticmethod
     def build_args(item: EmbedSubtitlesItem, language: str) -> list[str]:
-        # Solo video y audio del original (`?`: un video sin audio no falla) y la pista nueva.
-        # Copiar sin recodificar: es casi instantáneo. mov_text es el formato de texto de mp4.
+        # Solo video y audio del original (`?`: un video sin audio no falla) y la pista nueva: las
+        # pistas de subtítulos anteriores no se copian. Copiar sin recodificar: es casi instantáneo.
+        # `-f`: el temporal termina en .part y ffmpeg no puede deducir el formato de la extensión.
+        muxer, codec = CONTAINERS[item.video.suffix.lower()]
         return [
             "-y",
             "-i", str(item.video),
@@ -204,8 +250,9 @@ class EmbedSubtitlesAction:
             "-map", "1:0",
             "-c:v", "copy",
             "-c:a", "copy",
-            "-c:s", "mov_text",
+            "-c:s", codec,
             "-metadata:s:s:0", f"language={language}",
             "-disposition:s:0", "default",
-            str(item.output),
+            "-f", muxer,
+            str(item.temp),
         ]

@@ -4,7 +4,7 @@
     * ──────────────────────────
     * Tool "Incrustar subtítulos": agrega a cada video su subtítulo (.srt/.vtt) como pista soft, sin
     * recodificar. Empareja por nombre los videos de ./videos con los subtítulos de
-    * ./transcriptions/[carpeta]; la salida va a ./videos/[subcarpeta].
+    * ./transcriptions/[carpeta]; la pista se agrega al propio video (sin copia).
     *
     * Props:
     *   goHome  function — volver al inicio
@@ -31,7 +31,6 @@
    const cfg = persisted("embed_subtitles_config", {
       subtitleSubfolder: "english",
       language: "eng",
-      outputSubfolder: "",
    });
 
    // ── Pares ────────────────────────────────────────────────────────────────────
@@ -116,18 +115,16 @@
          base_folder: appConfig.baseFolder,
          pairs: pairs.map((p) => ({ video: p.video, subtitle: p.subtitle })),
          language: cfg.language,
-         output_subfolder: cfg.outputSubfolder.trim() || null,
          durations: pairs.map((p) => (p.duration > 0 ? p.duration : null)),
       };
    });
 
-   // plan = { output_dir, language, files: [{ name, path, subtitle, duration, output, output_name, exists }], total_duration }
+   // plan = { output_dir, language, files: [{ name, path, subtitle, duration, output, output_name }], total_duration }
+   // output_dir = la carpeta del primer video; output = el propio video.
    const planState = usePlan(() => planOptions, (options) => bridge.plan_embed_subtitles(options));
    const plan = $derived(planState.value);
    const planError = $derived(planState.error);
    const planPending = $derived(planState.pending);
-
-   const overwrites = $derived((plan?.files ?? []).filter((f) => f.exists).map((f) => f.output_name));
 
    const processingFiles = $derived(
       (plan?.files ?? []).map((f, i) => ({
@@ -240,7 +237,7 @@
                <EmbedSubtitlesFields values={cfg} />
             </div>
 
-            <span class="min-h-4 truncate text-xs text-white/20">{plan ? `→ ${plan.output_dir}` : ""}</span>
+            <span class="min-h-4 truncate text-xs text-white/20">{plan ? `→ ${plan.files.length} video(s), en su sitio` : ""}</span>
             <button
                class="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium
                  text-white transition-colors hover:bg-indigo-500
@@ -252,13 +249,6 @@
             </button>
 
             <!-- Lo que llega con el plan va DEBAJO del botón: así, al aparecer, no mueve nada de arriba. -->
-            {#if overwrites.length}
-               <span class="text-xs text-yellow-400 break-words">
-                  Ya existen y se sobrescribirán: {overwrites.slice(0, 3).join(", ")}{overwrites.length > 3
-                     ? ` y ${overwrites.length - 3} más`
-                     : ""}
-               </span>
-            {/if}
             {#if planError}
                <span role="alert" class="text-xs text-red-400 break-words">{planError}</span>
             {/if}

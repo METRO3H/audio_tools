@@ -8,6 +8,10 @@
     * Reintentar, que retoma desde el primer paso no terminado) y Cancelar. El tiempo total es la
     * suma de los pasos: al reanudar no cuenta la espera entre una corrida y otra.
     *
+    * Resultados: al terminar, "Ver videos" (la carpeta de lo que produjo el último paso con salidas)
+    * y "Abrir carpeta base"; cada paso terminado con salidas tiene "Abrir carpeta"; y en la matriz,
+    * un archivo hecho (✓ o =) se abre con un clic.
+    *
     * Props:
     *   tools   catálogo indexado por id
     *   run     una ejecución guardada a mirar; null = la que está en curso (pipelineState)
@@ -50,6 +54,20 @@
       pipelineState.alerts.map((a, i) => ({ ...a, index: i })).filter((a) => a.run_id === current?.run_id),
    );
    const canRetry = $derived(!!current && !isLive && ["failed", "partial", "cancelled"].includes(current.state));
+
+   // ── Resultados ──────────────────────────────────────────────────────────────
+   // open_folder abre el Explorador con ese archivo seleccionado; open_file abre el archivo (o la
+   // carpeta, si es una carpeta) con la aplicación del sistema.
+   const RESULT_LABEL = { video: "Ver videos", subtitle: "Ver subtítulos", image: "Ver imágenes", audio: "Ver audios" };
+   const OPENABLE = new Set(["ok", "existed"]);
+   const outputsOf = (step) => step.outputs ?? [];
+   const resultIndex = $derived(
+      current ? current.steps.findLastIndex((s) => outputsOf(s).length > 0) : -1,
+   );
+   const resultLabel = $derived(
+      resultIndex >= 0 ? (RESULT_LABEL[tools[template.steps[resultIndex]?.tool]?.output?.kind] ?? "Ver resultado") : "",
+   );
+   const openStepFolder = (step) => bridge.open_folder(outputsOf(step)[0].path);
 
    $effect(() => {
       if (!isLive) cancelling = false;
@@ -147,6 +165,17 @@
                      <button type="button" class="rounded-lg border border-red-500/30 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/10 disabled:opacity-40"
                         disabled={cancelling} onclick={cancel}>{cancelling ? "Cancelando..." : "Cancelar pipeline"}</button>
                   {/if}
+                  {#if !isLive}
+                     {#if resultIndex >= 0}
+                        <button type="button"
+                           class="rounded-lg px-3 py-1.5 text-xs font-medium {canRetry
+                              ? 'border border-white/10 text-white/70 hover:text-white'
+                              : 'bg-indigo-600 text-white hover:bg-indigo-500'}"
+                           onclick={() => openStepFolder(current.steps[resultIndex])}>{resultLabel}</button>
+                     {/if}
+                     <button type="button" class="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-white/70 hover:text-white"
+                        onclick={() => bridge.open_file(current.base_folder)}>Abrir carpeta base</button>
+                  {/if}
                   {#if canRetry}
                      <button type="button" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500" onclick={retry}>
                         Reintentar desde el primer paso sin terminar
@@ -175,6 +204,7 @@
                {#each current.steps as step, i (step.id)}
                   {@const done = (step.items ?? []).filter((it) => it.state === "ok" || it.state === "existed").length}
                   {@const elapsed = elapsedOf(step)}
+                  {@const canOpen = step.state !== "running" && outputsOf(step).length > 0}
                   <li class="flex flex-col gap-1.5 rounded-lg border border-white/10 bg-white/5 px-4 py-3">
                      <div class="flex items-center justify-between gap-3">
                         <span class="min-w-0 truncate text-sm text-white/80">
@@ -189,13 +219,19 @@
                      {#if step.state === "running" && step.job_id && progress.jobId === step.job_id}
                         <ProgressBar value={progress.value} running={progress.running} />
                      {/if}
-                     {#if hasDetail(step)}
+                     {#if hasDetail(step) || canOpen}
                         <div class="flex justify-end gap-4">
-                           <button type="button" class="text-xs text-indigo-300 hover:text-indigo-200" onclick={() => (detailJobId = step.job_id)}>
-                              Ver progreso detallado
-                           </button>
-                           {#if step.state === "running"}
-                              <button type="button" class="text-xs text-white/40 hover:text-white" onclick={() => (showLogs = true)}>Ver logs</button>
+                           {#if canOpen}
+                              <button type="button" class="text-xs text-white/50 hover:text-white"
+                                 aria-label="Abrir carpeta: {stepLabel(step, i)}" onclick={() => openStepFolder(step)}>Abrir carpeta</button>
+                           {/if}
+                           {#if hasDetail(step)}
+                              <button type="button" class="text-xs text-indigo-300 hover:text-indigo-200" onclick={() => (detailJobId = step.job_id)}>
+                                 Ver progreso detallado
+                              </button>
+                              {#if step.state === "running"}
+                                 <button type="button" class="text-xs text-white/40 hover:text-white" onclick={() => (showLogs = true)}>Ver logs</button>
+                              {/if}
                            {/if}
                         </div>
                      {/if}
@@ -226,7 +262,12 @@
                                     {@const item = matrix.cell(step.id, key)}
                                     <td class="px-2 py-1.5 text-center {item ? ITEM_CLASS[item.state] : 'text-white/10'}"
                                        title={item ? `${ITEM_TITLE[item.state]}: ${basename(item.output)}` : "No pasa por este paso"}>
-                                       {item ? ITEM_ICON[item.state] : "—"}
+                                       {#if item && OPENABLE.has(item.state) && item.output}
+                                          <button type="button" class="rounded px-1 hover:bg-white/10"
+                                             aria-label="Abrir {basename(item.output)}" onclick={() => bridge.open_file(item.output)}>{ITEM_ICON[item.state]}</button>
+                                       {:else}
+                                          {item ? ITEM_ICON[item.state] : "—"}
+                                       {/if}
                                     </td>
                                  {/each}
                               </tr>
@@ -234,7 +275,7 @@
                         </tbody>
                      </table>
                   </div>
-                  <p class="text-xs text-white/25">✓ hecho · = ya estaba · ✕ no se completó · · pendiente</p>
+                  <p class="text-xs text-white/25">✓ hecho · = ya estaba · ✕ no se completó · · pendiente · clic en ✓ o = para abrir el archivo</p>
                </section>
             {/if}
          </div>

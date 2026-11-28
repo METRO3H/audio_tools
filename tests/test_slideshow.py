@@ -51,7 +51,8 @@ def test_the_filter_closes_the_loop_on_the_first_image():
     # Cada imagen → 600 cuadros (20 s a 30 fps) al tamaño final, con fps constante para xfade.
     for i in range(3):
         assert f"[{i}:v]" in f
-        assert f"d=600:s=1920x1080:fps=30" in f
+        assert f"[f{i}]format=yuv444p,loop=loop=599:size=1,setpts=N/30/TB," in f
+        assert f"trim=end_frame=600,setpts=PTS-STARTPTS,fps=30,format=yuv420p[s{i}]" in f
     assert "[s0]split[s0a][s0z]" in f
     # Fundidos en 18.5, 37, 55.5: S1 → S2 → S3 → S1 otra vez.
     assert "[s0a][s1]xfade=transition=fade:duration=1.5:offset=18.5[x1]" in f
@@ -63,20 +64,49 @@ def test_the_filter_closes_the_loop_on_the_first_image():
 
 def test_fit_blur_overlays_on_a_blurred_copy_and_crop_fills():
     blur = slideshow.build_filter(1, "1280x720", 24, 10, 1, fit="blur")
-    assert "gblur" in blur and "force_original_aspect_ratio=decrease" in blur and "overlay" in blur
+    # El fondo se difumina a la mitad de tamaño y se estira al final; la imagen va encima, entera.
+    assert "scale=640:360:force_original_aspect_ratio=increase,crop=640:360,gblur=sigma=10,scale=1280:720" in blur
+    assert "scale=1280:720:force_original_aspect_ratio=decrease" in blur and "overlay" in blur
     crop = slideshow.build_filter(1, "1280x720", 24, 10, 1, fit="crop")
-    assert "gblur" not in crop and "force_original_aspect_ratio=increase,crop=2560:1440" in crop
+    assert "gblur" not in crop and "force_original_aspect_ratio=increase,crop=1280:720" in crop
 
 
-def test_motion_alternates_direction_and_can_be_turned_off():
+def test_motion_alternates_zoom_and_pan_with_subpixel_interpolation():
     f = slideshow.build_filter(4, "1280x720", 24, 10, 1)
-    assert "z='1+0.1*(on/239)'" in f
-    assert "x='(iw-iw/zoom)*(on/239)'" in f            # 1ª: hacia la derecha
-    assert "x='(iw-iw/zoom)*(1-(on/239))'" in f        # 2ª: hacia la izquierda
-    assert "y='(ih-ih/zoom)*(on/239)'" in f            # 3ª: hacia abajo
-    assert "y='(ih-ih/zoom)*(1-(on/239))'" in f        # 4ª: hacia arriba
+    assert "zoompan" not in f  # recorta en enteros: el movimiento lento va a saltos
+    assert f.count("perspective=") == 4 and f.count("interpolation=cubic:eval=frame") == 4
+    # 1ª: acercar, centrado (la ventana se achica alrededor del centro).
+    assert "x0='((W-W/(1+0.1*(in/239)))/2)'" in f
+    # 2ª: desplazar a la derecha con zoom fijo.
+    assert "x0='((W-W/1.1)*(in/239))'" in f
+    # 3ª: alejar, centrado.
+    assert "x0='((W-W/(1+0.1*(1-(in/239))))/2)'" in f
+    # 4ª: desplazar a la izquierda.
+    assert "x0='((W-W/1.1)*(1-(in/239)))'" in f
+    # La ventana mantiene la proporción del cuadro: el lado derecho y el de abajo usan el mismo zoom.
+    assert "x1='((W-W/1.1)*(in/239))+W/1.1'" in f and "y2='((H-H/1.1)/2)+H/1.1'" in f
+
+
+def test_without_motion_the_image_is_still():
     still = slideshow.build_filter(2, "1280x720", 24, 10, 1, motion=False)
-    assert "z='1':x='0':y='0'" in still
+    assert "perspective" not in still and "zoompan" not in still
+    assert "loop=loop=239:size=1" in still
+
+
+@pytest.mark.parametrize("pattern", range(4))
+def test_the_window_always_stays_inside_the_frame(pattern):
+    import math
+
+    z_expr, x_expr, y_expr = slideshow._window(pattern, 240)
+    for frame in (0, 60, 120, 239):
+        env = {"W": 1920.0, "H": 1080.0, "__builtins__": {}}
+        def ev(e):
+            return eval(e.replace("in", str(frame)), env)
+        z, x, y = ev(z_expr), ev(x_expr), ev(y_expr)
+        assert 1.0 - 1e-9 <= z <= 1.1 + 1e-9
+        assert -1e-9 <= x and x + 1920 / z <= 1920 + 1e-9
+        assert -1e-9 <= y and y + 1080 / z <= 1080 + 1e-9
+        assert math.isclose(y, (1080 - 1080 / z) / 2)
 
 
 def test_no_images_is_an_error():
@@ -91,7 +121,8 @@ def test_loop_and_mux_args():
     )
     assert loop[:5] == ["-y", "-i", "a.png", "-i", "b.png"]
     assert loop[loop.index("-map") + 1] == "[out]"
-    assert loop[-8:] == ["-crf", "23", "-r", "24", "-g", "24", "-an", str(Path("w/loop.mp4"))]
+    # Un keyframe cada 10 s (240 cuadros a 24 fps): uno por segundo hacía el clip ~70 % más pesado.
+    assert loop[-8:] == ["-crf", "23", "-r", "24", "-g", "240", "-an", str(Path("w/loop.mp4"))]
     mux = slideshow.build_mux_args(Path("w/loop.mp4"), Path("a.mp3"), Path("v/a.mp4"), copy_audio=False)
     assert mux == [
         "-y", "-stream_loop", "-1", "-i", str(Path("w/loop.mp4")), "-i", "a.mp3",
@@ -172,7 +203,8 @@ def test_static_plan_has_no_slideshow(tmp_path):
     assert AudioToVideoAction().plan(inputs.config, inputs.durations).to_dict()["slideshow"] is None
 
 
-def test_build_slideshow_uses_the_encoder_for_the_clip_and_copies_it_per_audio(tmp_path):
+def test_build_slideshow_always_encodes_the_clip_with_x264_and_copies_it_per_audio(tmp_path):
+    # Aunque el encoder elegido sea NVENC: el clip es corto, pero se repite durante horas.
     opts = slideshow_opts(tmp_path, encoder="nvidia", preset="p4", crf=20, copy_audio=True)
     inputs = resolve_audio_to_video(opts, lambda p: 60.0)
     action = AudioToVideoAction()
@@ -181,8 +213,10 @@ def test_build_slideshow_uses_the_encoder_for_the_clip_and_copies_it_per_audio(t
 
     assert prepare.output == tmp_path / "work" / "slideshow_loop.mp4" and prepare.duration == 55.5
     args = prepare.args
-    assert args[args.index("-c:v") + 1] == "h264_nvenc"
-    assert "-cq" in args and "-preset" in args and "-tune" in args and "stillimage" not in args
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert args[args.index("-crf") + 1] == "20" and args[args.index("-preset") + 1] == "slow"
+    assert args[args.index("-pix_fmt") + 1] == "yuv420p"
+    assert "-cq" not in args and "-tune" not in args and "h264_nvenc" not in args
     [cmd] = commands
     assert cmd.output == tmp_path / "videos" / "ep1.mp4" and cmd.duration == 60.0
     assert cmd.args[:4] == ["-y", "-stream_loop", "-1", "-i"] and "copy" in cmd.args
@@ -239,6 +273,27 @@ def test_prepared_job_runs_the_clip_first_and_scales_the_progress():
     assert runner.sequential == [["c0"], ["c1"]]
     assert cleaned == [True]
     assert events[-1] == ("audiotools:done", {"job_id": "j", "tool": "audio_to_video", "success": True, "cancelled": False})
+
+
+def test_the_shared_clip_reports_its_own_progress_apart_from_the_videos():
+    events, job = recorder()
+    run_ffmpeg_prepared(FakeRunner(), FfmpegCommand(["loop"], duration=50, label="Clip del slideshow"), cmds(2), job)
+    # `start` nombra el paso previo, para que la UI lo muestre como una fila propia.
+    assert events[0][1]["prepare"] == "Clip del slideshow"
+    progress = [d for n, d in events if n == "audiotools:progress"]
+    during = [d for d in progress if "prepare_progress" in d]
+    after = [d for d in progress if "prepare_progress" not in d]
+    assert [d["prepare_progress"] for d in during] == [0.5]
+    assert all(d["file_progress"] == 0 and d["completed"] == 0 for d in during)
+    # Los videos ya no llevan el avance del clip: que falte significa que el clip terminó.
+    assert after and after[0]["file_index"] == 0 and after[-1]["completed"] == 2
+
+
+def test_plain_jobs_do_not_announce_a_previous_step():
+    events, job = recorder()
+    job.start(3)
+    job.progress(0.5, 1, 0.5, 1, 3)
+    assert "prepare" not in events[0][1] and "prepare_progress" not in events[1][1]
 
 
 def test_a_failed_clip_skips_the_videos_and_still_cleans_up():
@@ -351,5 +406,5 @@ def test_real_slideshow_videos_cover_each_audio(tmp_path):
         kinds = {s["codec_type"] for s in info["streams"]}
         video = next(s for s in info["streams"] if s["codec_type"] == "video")
         assert kinds == {"video", "audio"} and (video["width"], video["height"]) == (1280, 720)
-        # -c:v copy corta en keyframes (uno por segundo): como mucho ~1 s de más.
-        assert seconds - 0.2 <= float(info["format"]["duration"]) <= seconds + 1.2
+        # Cortar el clip copiado no necesita keyframes: el video dura lo que su audio.
+        assert seconds - 0.2 <= float(info["format"]["duration"]) <= seconds + 0.2

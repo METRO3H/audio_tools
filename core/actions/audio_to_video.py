@@ -13,6 +13,8 @@ from core.video_encoding import ENCODERS  # noqa: F401 - se re-exporta: api.py y
 OUTPUT_SUBFOLDER = "videos"
 OUTPUT_EXTENSION = ".mp4"
 SLIDESHOW_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+# Preset de libx264 para el clip del slideshow (ver AudioToVideoAction._slideshow_codec_args).
+SLIDESHOW_PRESET = "slow"
 
 
 @dataclass(frozen=True)
@@ -169,11 +171,11 @@ class AudioToVideoAction:
             args=slideshow.build_loop_args(
                 list(plan.slideshow_images), loop, config.resolution, config.fps,
                 config.slide_seconds, config.transition_seconds, config.motion, config.fit,
-                self._video_codec_args(config, still=False),
+                self._slideshow_codec_args(config),
             ),
             duration=plan.slideshow_loop,
             output=loop,
-            label="slideshow",
+            label="Clip del slideshow (compartido)",
         )
         commands = [
             FfmpegCommand(
@@ -253,9 +255,12 @@ class AudioToVideoAction:
         tune = ["-tune", "stillimage"] if still else []
         return ["-crf", str(config.crf), *tune]
 
-    def _video_codec_args(self, config: AudioToVideoConfig, still: bool) -> list[str]:
-        """Codec, formato de píxel, calidad y preset del encoder elegido (para el clip del slideshow)."""
-        encoder = ENCODERS.get(config.encoder, "libx264")
-        pix_fmt = ["-pix_fmt", "yuv420p"] if config.encoder == "cpu" else []
-        preset = ["-preset", config.preset] if config.preset else []
-        return ["-c:v", encoder, *pix_fmt, *self._quality_args(config, still), *preset]
+    @staticmethod
+    def _slideshow_codec_args(config: AudioToVideoConfig) -> list[str]:
+        """
+        El clip del slideshow se codifica SIEMPRE con libx264 (preset lento), sea cual sea el encoder
+        elegido: dura menos de un par de minutos y se codifica una sola vez, pero se repite a lo largo
+        de cada audio, así que lo que ocupa se multiplica por horas de video. Con la misma calidad
+        nominal, los encoders por hardware ocupan más del doble. La calidad (crf) sí es la elegida.
+        """
+        return ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(config.crf), "-preset", SLIDESHOW_PRESET]

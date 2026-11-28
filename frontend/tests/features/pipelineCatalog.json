@@ -250,8 +250,7 @@
           "subtitle": "step:traducir"
         },
         "params": {
-          "language": "eng",
-          "output_subfolder": "subtitled"
+          "language": "eng"
         },
         "ui": {}
       }
