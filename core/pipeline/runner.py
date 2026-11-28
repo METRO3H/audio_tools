@@ -11,7 +11,6 @@ tool a través de un `host`:
     host.duration(path) -> float                   ffprobe
     host.has_subtitles(path) -> bool               ffprobe: ¿tiene alguna pista de subtítulos?
     host.translation_assets(lang, kind="srt") -> (prompt, glossary)
-    host.detect_language(text) -> str | None      sin IA (core/lang_detect.py)
     host.apply_renames(pairs) -> dict              api.apply_filename_renames ({renamed, errors})
     host.best_encoder() -> str
     host.remote_target(kind) -> dict               {"mode": "remote", host, port}; ValueError si no hay
@@ -390,7 +389,7 @@ class PipelineRunner:
         self._set_step(index, state=RUNNING, started_at=_now(), message="Revisando los nombres...")
         with self._lock:
             self._run["current_step"] = step_def["id"]
-        entries = renames.translation_entries(gs, self._host.detect_language)
+        entries = renames.translation_entries(gs)
         if not entries:
             self._set_rename_items(index, gs, {}, set(), set())
             self._set_step(index, state=SKIPPED, message="Todos los nombres ya parecen estar en inglés.",

@@ -210,10 +210,6 @@ class _PipelineHost:
             translation_prompts.get_glossary(language),
         )
 
-    def detect_language(self, text: str) -> str | None:
-        from core.lang_detect import detect_language
-        return detect_language(text)
-
     def apply_renames(self, pairs: list[tuple[str, str]]) -> dict:
         return self._api.apply_filename_renames([[old, new] for old, new in pairs])
 

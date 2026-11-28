@@ -283,8 +283,7 @@ def preview(template: Template, base_folder: str, overrides: dict | None = None,
             gs = renames.groups(renames.source_paths({sid: {"artifacts": [a.to_dict() for a in r.artifacts]}
                                                       for sid, r in resolved.items()}))
             info["outputs"] = sum(len(g["paths"]) for g in gs)
-            detect = getattr(host, "detect_language", None)
-            info["to_translate"] = len(renames.translation_entries(gs, detect)) if detect else None
+            info["to_translate"] = len(renames.translation_entries(gs))
 
         out = [Artifact(a.path, desc.output.kind, a.key, desc.output_attrs(step.params)) for a in primary]
         keys[f"step:{step.id}"] = out

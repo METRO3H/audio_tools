@@ -354,10 +354,11 @@ def _build_embed(inputs, params, ctx):
     subs_by_key = {}
     for sub in inputs.get("subtitle", []):
         subs_by_key.setdefault(sub.key, sub.path)
+    pairing = pair_keys([v.key for v in inputs.get("video", [])], subs_by_key)
     pairs = [
-        {"video": v.path, "subtitle": subs_by_key[v.key]}
+        {"video": v.path, "subtitle": subs_by_key[pairing[v.key]]}
         for v in inputs.get("video", [])
-        if v.key in subs_by_key
+        if v.key in pairing
     ]
     # `output_subfolder` (de plantillas guardadas antes de que la tool escribiera en el propio
     # video) ya no existe: se ignora.
@@ -448,6 +449,43 @@ TOOL_PORTS = {t.id: tuple(p.name for p in t.inputs) for t in TOOLS.values()}
 REMOTE_TOOLS = {t.id for t in TOOLS.values() if t.remote}
 
 
+def _boundary_prefix(short: str, long: str) -> bool:
+    """¿`short` es el comienzo de `long` y lo que sigue empieza con un separador? ("1" no es de "10_x")."""
+    return len(short) < len(long) and long.startswith(short) and not long[len(short)].isalnum()
+
+
+def pair_keys(primary, others) -> dict[str, str]:
+    """
+    {key principal: key de la otra entrada} para emparejar dos variantes de la misma pista.
+    Primero las keys iguales; a las que quedan, la otra key que sea el comienzo de la suya (o al
+    revés), con un separador justo después: "1_intro" ↔ "1_intro_cum sounds included". Si hay
+    varias, gana la coincidencia más larga; si aun así empatan, o dos principales quieren la misma,
+    esas quedan sin pareja (mejor avisar que emparejar mal).
+    """
+    others = list(dict.fromkeys(others))
+    pairing = {k: k for k in primary if k in set(others)}
+    free = [o for o in others if o not in pairing.values()]
+    wanted: dict[str, str] = {}
+    for key in dict.fromkeys(primary):
+        if key in pairing:
+            continue
+        scored = [
+            (min(len(o), len(key)), o) for o in free
+            if _boundary_prefix(o, key) or _boundary_prefix(key, o)
+        ]
+        if not scored:
+            continue
+        best = max(n for n, _ in scored)
+        top = [o for n, o in scored if n == best]
+        if len(top) == 1:
+            wanted[key] = top[0]
+    claims: dict[str, int] = {}
+    for other in wanted.values():
+        claims[other] = claims.get(other, 0) + 1
+    pairing.update({k: o for k, o in wanted.items() if claims[o] == 1})
+    return pairing
+
+
 def join_keys(descriptor: ToolDescriptor, inputs: dict[str, list[Artifact]]) -> tuple[set[str], set[str]]:
     """
     Para tools con dos entradas de lista que se emparejan por key (Incrustar subtítulos):
@@ -457,5 +495,5 @@ def join_keys(descriptor: ToolDescriptor, inputs: dict[str, list[Artifact]]) -> 
     primary = {a.key for a in inputs.get(descriptor.primary, [])}
     if descriptor.id != "embed_subtitles":
         return primary, set()
-    others = {a.key for a in inputs.get("subtitle", [])}
-    return primary & others, primary - others
+    matched = set(pair_keys(primary, [a.key for a in inputs.get("subtitle", [])]))
+    return matched, primary - matched

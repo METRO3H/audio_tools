@@ -20,6 +20,7 @@ nombre nuevo. Así no se rompe el emparejamiento por key de los pasos siguientes
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -50,20 +51,31 @@ def groups(paths: list[str]) -> list[dict]:
     return list(by_key.values())
 
 
-def needs_translation(stem: str, detect: Callable[[str], str | None]) -> bool:
-    """El mismo criterio que la tool (FilenameTranslateRunner.scan): un idioma detectado y no inglés."""
-    lang = detect(stem)
-    return lang is not None and lang != "en"
+# Kana, kanji (y extensiones), katakana de ancho medio y hangul.
+_CJK = re.compile(
+    "[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f"
+    "\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]"
+)
 
 
-def translation_entries(gs: list[dict], detect: Callable[[str], str | None]) -> list[dict]:
+def needs_translation(stem: str) -> bool:
+    """
+    ¿Hay que traducir este nombre? Solo si tiene escritura japonesa, china o coreana. No se usa el
+    detector de idioma (el de la tool sola): con textos tan cortos confunde nombres en inglés con
+    francés o estonio ("0_Prologue"), y renombrarlos rompería el emparejamiento entre variantes.
+    """
+    return bool(_CJK.search(stem))
+
+
+def translation_entries(gs: list[dict], detect: Callable[[str], str | None] | None = None) -> list[dict]:
     """
     Las filas para la tool de nombres (la forma de scan_filenames_folder) de los grupos que hay que
-    traducir: una por grupo, con su primer archivo como representante.
+    traducir: una por grupo, con su primer archivo como representante. `detect` (opcional) solo
+    llena detected_lang, informativo.
     """
     entries = []
     for g in gs:
-        if not needs_translation(g["stem"], detect):
+        if not needs_translation(g["stem"]):
             continue
         first = Path(g["paths"][0])
         entries.append({
@@ -71,7 +83,7 @@ def translation_entries(gs: list[dict], detect: Callable[[str], str | None]) -> 
             "relative_path": first.name,
             "name": first.name,
             "is_dir": False,
-            "detected_lang": detect(g["stem"]),
+            "detected_lang": detect(g["stem"]) if detect else None,
             "needs_translation": True,
         })
     return entries
