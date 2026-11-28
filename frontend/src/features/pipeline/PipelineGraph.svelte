@@ -72,6 +72,7 @@
       blocked: "stroke-red-500/40",
       cancelled: "stroke-white/30",
       running: "stroke-indigo-400",
+      awaiting: "stroke-indigo-400",
       pending: "stroke-white/15",
    };
 

@@ -661,7 +661,9 @@ def test_every_descriptor_points_to_existing_api_methods():
     from api import AudioToolsAPI
 
     for desc in TOOLS.values():
-        assert callable(getattr(AudioToolsAPI, desc.plan_method))
+        # Traducir nombres no tiene plan: el runner lo maneja aparte (runner._run_rename).
+        if desc.id != "translate_filenames":
+            assert callable(getattr(AudioToolsAPI, desc.plan_method))
         assert callable(getattr(AudioToolsAPI, desc.run_method))
 
 

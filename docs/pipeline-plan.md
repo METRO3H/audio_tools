@@ -42,7 +42,7 @@ base**. Cada tool sigue siendo atómica; el pipeline solo las usa.
 | 1 | Editor | Lista de pasos (*stepper*) con conexiones por desplegable + mini-DAG de solo lectura. Sin lienzo de nodos en v1. |
 | 2 | Subtítulos soft | Tool atómica nueva **Incrustar subtítulos** (video + srt → video, `-c copy`, pista `mov_text` en mp4 con idioma). No es una opción de Audio→Video. |
 | 3 | Optimizar imagen | Tool atómica nueva **Optimizar imagen** (contrato de jobs, reutiliza `util/image_optimizer.py`). |
-| 4 | Chapters / Filenames | Fuera de v1 (necesitan aprobación humana; Filenames además cambia rutas). v2: pasos con aprobación. |
+| 4 | Chapters / Filenames | Chapters, fuera de v1. Filenames: paso **Traducir nombres** (solo como primer paso): renombra en su lugar los archivos de las fuentes, una vez por nombre (se/noSe quedan emparejados), y los pasos siguientes usan las rutas nuevas. «Pedir confirmación» (apagado por defecto) detiene el pipeline con los nombres editables. Si falla, no corre nada más. Ver `core/pipeline/renames.py`. |
 | 5 | Alcance | Una sola carpeta base por ejecución. Sin lote de varias obras. |
 | 6 | Variantes SFX | Convención de carpetas: `audios/se` (con SFX) y `audios/noSe` (sin SFX). Si no existen, los audios están en `audios/`. |
 | 7 | Fallos | Se frenan los pasos que dependen del que falló; los independientes siguen. **Notificación** inmediata cuando algo falla. |

@@ -10,7 +10,9 @@ tool a través de un `host`:
     host.observe(fn) -> remove                     fn(event, detail) por cada evento de las tools
     host.duration(path) -> float                   ffprobe
     host.has_subtitles(path) -> bool               ffprobe: ¿tiene alguna pista de subtítulos?
-    host.translation_assets(lang) -> (prompt, glossary)
+    host.translation_assets(lang, kind="srt") -> (prompt, glossary)
+    host.detect_language(text) -> str | None      sin IA (core/lang_detect.py)
+    host.apply_renames(pairs) -> dict              api.apply_filename_renames ({renamed, errors})
     host.best_encoder() -> str
     host.remote_target(kind) -> dict               {"mode": "remote", host, port}; ValueError si no hay
     host.emit(event, detail) -> None               eventos del pipeline al frontend
@@ -22,6 +24,12 @@ comprueba en disco cada salida prevista. A los pasos siguientes solo pasan los a
 bien (o que ya estaban). Un paso que falla bloquea a los que dependen de él; los independientes
 siguen. Todo el estado se guarda tras cada cambio (store) y se emite como
 `audiotools:pipeline:run`, así se puede reanudar y la UI puede reconectarse.
+
+«Traducir nombres» (si está, es el primer paso) es distinto: traduce los nombres de los archivos de
+las fuentes, los renombra en su lugar y cambia las rutas de las fuentes de la ejecución, así los
+pasos siguientes ya trabajan con los nombres nuevos. Con «pedir confirmación» se queda en `awaiting`
+(con la propuesta en `approval`) hasta que llegue `approve()`. Si falla, no corre nada más: seguir
+con los nombres viejos dejaría salidas con nombres que la próxima ejecución ya no reconoce.
 """
 
 from __future__ import annotations
@@ -33,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.jobs import describe_error
+from core.pipeline import renames
 from core.pipeline.model import Template, parse_ref
 from core.pipeline.registry import TOOLS, Artifact, Context, PlanItem, join_keys
 from core.pipeline.sources import apply_override, resolve_source
@@ -47,6 +56,7 @@ EVENT_ALERT = "audiotools:pipeline:alert"
 PENDING, RUNNING, OK, WARNING, PARTIAL, SKIPPED, FAILED, BLOCKED, CANCELLED = (
     "pending", "running", "ok", "warning", "partial", "skipped", "failed", "blocked", "cancelled",
 )
+AWAITING = "awaiting"   # «Traducir nombres» esperando que el usuario confirme los nombres
 _DONE_OK = (OK, WARNING, PARTIAL, SKIPPED)   # entregan salidas a los pasos siguientes
 
 # Estados de un archivo dentro de un paso.
@@ -64,11 +74,22 @@ def _now() -> float:
     return time.time()
 
 
+EVENT_PREVIEW_READY = "audiotools:translation:preview_ready"
+
+
 @dataclass
 class _Waiter:
     job_id: str
     event: threading.Event
     detail: dict | None = None
+    preview: list | None = None   # los nombres traducidos (preview_ready de la tool de nombres)
+
+
+@dataclass
+class _Approval:
+    step_id: str
+    event: threading.Event
+    decisions: list | None = None
 
 
 class PipelineRunner:
@@ -82,6 +103,7 @@ class PipelineRunner:
         self._stop = threading.Event()
         self._run: dict | None = None
         self._waiter: _Waiter | None = None
+        self._approval: _Approval | None = None
         self._template = None
 
     # ── Estado público ─────────────────────────────────────────────────────────
@@ -144,6 +166,22 @@ class PipelineRunner:
         self._stop.set()
         self._host.cancel_tools()
 
+    def approve(self, run_id: str, decisions: list) -> None:
+        """
+        La respuesta del usuario a la propuesta de nombres: [{"key", "new", "apply"}]. Una key que
+        no viene, o con apply=False, se queda con su nombre. ValueError si no hay nada esperando.
+        """
+        approval = self._approval
+        if approval is None or not self._run or self._run.get("run_id") != run_id:
+            raise ValueError("Esa ejecución no está esperando una confirmación.")
+        if not isinstance(decisions, list) or not all(
+            isinstance(d, dict) and isinstance(d.get("key"), str) and isinstance(d.get("new", ""), str)
+            for d in decisions
+        ):
+            raise ValueError("La respuesta no es válida.")
+        approval.decisions = decisions
+        approval.event.set()
+
     def _launch(self, run: dict) -> dict:
         self._stop.clear()
         with self._lock:
@@ -160,6 +198,7 @@ class PipelineRunner:
         try:
             template = self._run["template"]
             self._template = parse_template(template, TOOL_PORTS, REMOTE_TOOLS)
+            halted = False
             for index, step_def in enumerate(template["steps"]):
                 step = self._run["steps"][index]
                 if step["state"] in _DONE_OK:
@@ -167,11 +206,20 @@ class PipelineRunner:
                 if self._stop.is_set():
                     self._set_step(index, state=CANCELLED, message="Cancelado antes de empezar.")
                     continue
+                if halted:
+                    self._set_step(index, state=BLOCKED, message="No se tradujeron los nombres: no se siguió.")
+                    continue
+                rename = step_def["tool"] == "translate_filenames"
                 try:
-                    self._run_step(index, step_def)
+                    if rename:
+                        self._run_rename(index, step_def)
+                    else:
+                        self._run_step(index, step_def)
                 except Exception as exc:  # noqa: BLE001 - un paso roto no debe colgar el pipeline
                     self._set_step(index, state=FAILED, message=describe_error(exc), finished_at=_now())
                     self._alert(index)
+                if rename and self._run["steps"][index]["state"] not in _DONE_OK:
+                    halted = True
         finally:
             remove()
             with self._lock:
@@ -292,7 +340,7 @@ class PipelineRunner:
         outputs = self._outputs(desc, step_def, existed, key_by_input)
         self._set_step(index, state=SKIPPED, message="Todo estaba hecho: se omitió.", outputs=outputs, finished_at=_now())
 
-    def _run_job(self, index: int, step_def: dict, options: dict) -> dict | None:
+    def _run_job(self, index: int, step_def: dict, options: dict, capture: list | None = None) -> dict | None:
         step = self._run["steps"][index]
         attempt = step.get("attempt", 0) + 1
         job_id = f"pl-{self._run['run_id'][-6:]}-{step_def['id']}-{attempt}"[:64]
@@ -307,6 +355,8 @@ class PipelineRunner:
                         self._set_step(index, state=CANCELLED, message="Cancelado.", finished_at=_now())
                         return None
                     break
+            if capture is not None and waiter.preview is not None:
+                capture.append(waiter.preview)
             return waiter.detail or {}
         finally:
             self._waiter = None
@@ -315,9 +365,120 @@ class PipelineRunner:
         waiter = self._waiter
         if waiter is None or detail.get("job_id") != waiter.job_id:
             return
-        if event == "audiotools:done":
+        if event == EVENT_PREVIEW_READY:
+            waiter.preview = detail.get("files")
+        elif event == "audiotools:done":
             waiter.detail = detail
             waiter.event.set()
+
+    # ── Traducir nombres ───────────────────────────────────────────────────────
+
+    def _run_rename(self, index: int, step_def: dict) -> None:
+        desc = TOOLS[step_def["tool"]]
+        with self._lock:
+            sources = _copy(self._run["sources"])
+        gs = renames.groups(renames.source_paths(sources))
+        if not gs:
+            self._set_step(index, state=SKIPPED, message="Las fuentes no tienen archivos.", finished_at=_now())
+            return
+
+        self._set_step(index, state=RUNNING, started_at=_now(), message="Revisando los nombres...")
+        with self._lock:
+            self._run["current_step"] = step_def["id"]
+        entries = renames.translation_entries(gs, self._host.detect_language)
+        if not entries:
+            self._set_rename_items(index, gs, {}, set(), set())
+            self._set_step(index, state=SKIPPED, message="Todos los nombres ya parecen estar en inglés.",
+                           finished_at=_now())
+            return
+
+        target = None
+        if step_def.get("target") == "remote":
+            try:
+                target = self._host.remote_target(desc.remote)
+            except ValueError as exc:
+                self._fail(index, str(exc))
+                return
+        ctx = Context(self._run["base_folder"], target, self._run["run_params"], self._host)
+        options = desc.build({"files": entries}, step_def["params"], ctx)
+
+        result: list = []
+        done = self._run_job(index, step_def, options, capture=result)
+        if done is None:
+            return  # cancelado sin respuesta
+        if done.get("cancelled"):
+            self._set_step(index, state=CANCELLED, message="Cancelado.", finished_at=_now())
+            return
+        if not done.get("success") or not result:
+            self._fail(index, done.get("error") or "La tool no devolvió los nombres traducidos.")
+            return
+
+        rows = renames.proposals(gs, renames.translated_stems(gs, result[0]))
+        if step_def["params"].get("confirm"):
+            decisions = self._await_approval(index, step_def, rows)
+            if decisions is None:
+                return  # cancelado mientras esperaba
+            wanted = {d["key"]: d.get("new", "") for d in decisions if d.get("apply", True)}
+            rows = renames.proposals(gs, {r["key"]: wanted[r["key"]] for r in rows if r["key"] in wanted})
+
+        accepted = {r["key"]: r["new"] for r in rows if not r["conflict"]}
+        conflicts = [r for r in rows if r["conflict"]]
+        outcome = self._host.apply_renames(renames.rename_pairs(gs, accepted)) if accepted else {}
+        mapping = {r["old"].casefold(): r["new"] for r in outcome.get("renamed", [])}
+        errors = outcome.get("errors", [])
+        with self._lock:
+            self._run["sources"] = renames.remap_sources(self._run["sources"], mapping)
+        failed_paths = {e["path"].casefold() for e in errors}
+        conflict_keys = {r["key"] for r in conflicts}
+        self._set_rename_items(index, gs, mapping, failed_paths, conflict_keys)
+
+        parts = [f"{len(mapping)} archivo(s) renombrado(s)."]
+        if conflicts:
+            parts.append(f"{len(conflicts)} nombre(s) sin cambiar por conflicto: "
+                         + "; ".join(f"{r['old']} → {r['new']}: {r['conflict']}" for r in conflicts[:3])
+                         + ("…" if len(conflicts) > 3 else ""))
+        if errors:
+            parts.append(f"{len(errors)} no se pudieron renombrar: " + errors[0].get("error", ""))
+            self._set_step(index, state=PARTIAL, message=" ".join(parts), finished_at=_now(), approval=None)
+            self._alert(index)
+            return
+        state = WARNING if conflicts else OK
+        self._set_step(index, state=state, message=" ".join(parts), finished_at=_now(), approval=None,
+                       warning=parts[1] if conflicts else None)
+
+    def _await_approval(self, index: int, step_def: dict, rows: list) -> list | None:
+        approval = _Approval(step_def["id"], threading.Event())
+        self._approval = approval
+        try:
+            self._set_step(index, state=AWAITING, approval=_copy(rows),
+                           message="Revisa los nombres traducidos y confirma para seguir.")
+            # Aviso (parpadeo + sonido) sin el evento de fallo: no falló nada, espera al usuario.
+            try:
+                self._host.alert()
+            except Exception:  # noqa: BLE001 - avisar es best-effort
+                pass
+            while not approval.event.wait(0.2):
+                if self._stop.is_set():
+                    self._set_step(index, state=CANCELLED, message="Cancelado.", finished_at=_now(), approval=None)
+                    return None
+            self._set_step(index, state=RUNNING, message="Renombrando...")
+            return approval.decisions or []
+        finally:
+            self._approval = None
+
+    def _set_rename_items(self, index, gs, mapping, failed_paths, conflict_keys) -> None:
+        rows = []
+        for g in gs:
+            for path in g["paths"]:
+                new = mapping.get(path.casefold())
+                failed = path.casefold() in failed_paths or g["key"] in conflict_keys
+                rows.append({
+                    "key": renames.file_key(new) if new else g["key"],
+                    "input": path,
+                    "output": new or path,
+                    "state": ITEM_OK if new else (ITEM_FAILED if failed else ITEM_EXISTED),
+                })
+        self._set_step(index, items=rows)
 
     # ── Registro de estado ─────────────────────────────────────────────────────
 
@@ -398,7 +559,7 @@ class PipelineRunner:
 def _fresh_step_state() -> dict:
     return {
         "state": PENDING, "message": "", "items": [], "outputs": [], "job_id": None,
-        "started_at": None, "finished_at": None, "warning": None,
+        "started_at": None, "finished_at": None, "warning": None, "approval": None,
     }
 
 

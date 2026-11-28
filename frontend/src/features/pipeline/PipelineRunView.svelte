@@ -27,6 +27,7 @@
    import Spinner from "@shared/ui/Spinner.svelte";
    import PipelineGraph from "./PipelineGraph.svelte";
    import StepProgressModal from "./StepProgressModal.svelte";
+   import RenameApprovalPanel from "./RenameApprovalPanel.svelte";
    import { pipelineState } from "./pipelineState.svelte.js";
    import {
       RUN_STATE_LABELS,
@@ -91,6 +92,8 @@
    // el mismo paso corre con otro job_id y el modal no debe reabrirse solo.
    let detailJobId = $state(null);
    const hasDetail = (step) => !!step.job_id && current === pipelineState.run && progress.jobId === step.job_id;
+   // Traducir nombres no tiene lista de archivos que seguir: solo barra y logs.
+   const detailable = (i) => template.steps[i]?.tool !== "translate_filenames";
    const detailIndex = $derived(detailJobId ? (current?.steps.findIndex((s) => s.job_id === detailJobId) ?? -1) : -1);
    const detailStep = $derived(detailIndex >= 0 && hasDetail(current.steps[detailIndex]) ? current.steps[detailIndex] : null);
 
@@ -122,6 +125,7 @@
       blocked: "text-red-400/70",
       cancelled: "text-white/40",
       running: "text-indigo-300",
+      awaiting: "text-indigo-300",
       pending: "text-white/30",
    };
 
@@ -219,6 +223,11 @@
                      {#if step.state === "running" && step.job_id && progress.jobId === step.job_id}
                         <ProgressBar value={progress.value} running={progress.running} />
                      {/if}
+                     {#if step.state === "awaiting" && isLive}
+                        {#key `${step.job_id}`}
+                           <RenameApprovalPanel runId={current.run_id} {step} />
+                        {/key}
+                     {/if}
                      {#if hasDetail(step) || canOpen}
                         <div class="flex justify-end gap-4">
                            {#if canOpen}
@@ -226,9 +235,11 @@
                                  aria-label="Abrir carpeta: {stepLabel(step, i)}" onclick={() => openStepFolder(step)}>Abrir carpeta</button>
                            {/if}
                            {#if hasDetail(step)}
-                              <button type="button" class="text-xs text-indigo-300 hover:text-indigo-200" onclick={() => (detailJobId = step.job_id)}>
-                                 Ver progreso detallado
-                              </button>
+                              {#if detailable(i)}
+                                 <button type="button" class="text-xs text-indigo-300 hover:text-indigo-200" onclick={() => (detailJobId = step.job_id)}>
+                                    Ver progreso detallado
+                                 </button>
+                              {/if}
                               {#if step.state === "running"}
                                  <button type="button" class="text-xs text-white/40 hover:text-white" onclick={() => (showLogs = true)}>Ver logs</button>
                               {/if}

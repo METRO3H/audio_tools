@@ -23,6 +23,7 @@ import { OPTIMIZE_DEFAULT_CFG } from "@optimize-image/optimizeImageOptions.js";
 export const SCHEMA_VERSION = 1;
 
 export const TOOL_ICONS = {
+   translate_filenames: "🔤",
    transcribe: "📝",
    translate: "🌐",
    optimize_image: "🖼️",
@@ -82,6 +83,7 @@ export function relativeFolder(base, picked) {
 export const STEP_STATE_LABELS = {
    pending: "Pendiente",
    running: "En curso",
+   awaiting: "Esperando confirmación",
    ok: "Listo",
    warning: "Listo, con aviso",
    partial: "Parcial",
@@ -140,7 +142,19 @@ const TRANSLATE_DEFAULT_UI = Object.freeze({
    settings: { selectedModel: "", nGpuLayers: 20, nCtx: 4096, temperature: 0.3 },
 });
 
+// Traducir nombres: idioma (prompt de nombres + glosario), modelo y si se piden los nombres antes
+// de renombrar (por defecto no: renombra solo y sigue).
+const FILENAMES_DEFAULT_UI = Object.freeze({
+   sourceLanguage: "japanese",
+   confirm: false,
+   settings: { selectedModel: "", nGpuLayers: 20, nCtx: 4096, temperature: 0.3 },
+});
+
+/** Las tools que solo pueden ir como primer paso (core/pipeline/registry.py::FIRST_ONLY_TOOLS). */
+export const FIRST_ONLY_TOOLS = new Set(["translate_filenames"]);
+
 const DEFAULT_UI = {
+   translate_filenames: FILENAMES_DEFAULT_UI,
    transcribe: TRANSCRIBE_DEFAULT_CFG,
    audio_to_video: A2V_DEFAULT_CFG,
    optimize_image: OPTIMIZE_DEFAULT_CFG,
@@ -186,6 +200,14 @@ export function initialUi(tool) {
          return merged(TRANSLATE_DEFAULT_UI, {
             sourceLanguage: lang.selectedLanguage || TRANSLATE_DEFAULT_UI.sourceLanguage,
             outputSubfolder: lang.outputSubfolder || TRANSLATE_DEFAULT_UI.outputSubfolder,
+            settings: local,
+         });
+      }
+      case "translate_filenames": {
+         const lang = persistentConfig.get("translate_filenames_config") ?? {};
+         const local = persistentConfig.get("translate_filenames_local_config") ?? {};
+         return merged(FILENAMES_DEFAULT_UI, {
+            sourceLanguage: lang.selectedLanguage || FILENAMES_DEFAULT_UI.sourceLanguage,
             settings: local,
          });
       }
@@ -245,6 +267,17 @@ export function uiFromParams(tool, params = {}) {
                temperature: params.temperature,
             },
          });
+      case "translate_filenames":
+         return merged(FILENAMES_DEFAULT_UI, {
+            sourceLanguage: params.source_language,
+            confirm: params.confirm,
+            settings: {
+               selectedModel: params.model,
+               nGpuLayers: params.n_gpu_layers,
+               nCtx: params.n_ctx,
+               temperature: params.temperature,
+            },
+         });
       default:
          return {};
    }
@@ -285,6 +318,15 @@ export function paramsFromUi(tool, ui, caps, { remote = false } = {}) {
             n_ctx: ui.settings.nCtx,
             temperature: ui.settings.temperature,
          };
+      case "translate_filenames":
+         return {
+            source_language: ui.sourceLanguage,
+            model: ui.settings.selectedModel,
+            n_gpu_layers: ui.settings.nGpuLayers,
+            n_ctx: ui.settings.nCtx,
+            temperature: ui.settings.temperature,
+            confirm: !!ui.confirm,
+         };
       default:
          return {};
    }
@@ -307,6 +349,8 @@ export function summarize(tool, params = {}) {
          return `≤ ${params.max_kb ?? 200} kb`;
       case "embed_subtitles":
          return [params.language, "en el propio video"].join(" · ");
+      case "translate_filenames":
+         return [params.model || "sin modelo", params.source_language, params.confirm ? "pide confirmación" : "renombra solo"].join(" · ");
       default:
          return "";
    }
@@ -435,7 +479,21 @@ export function removeNode(template, kind, id) {
    return t;
 }
 
-/** ¿Hay algún paso que necesite parámetros al ejecutar (título/info de Translate)? */
+/** ¿Hay algún paso que necesite parámetros al ejecutar (título/info de Translate, info de Traducir nombres)? */
 export function needsRunParams(template) {
+   return template.steps.some((s) => s.tool === "translate" || s.tool === "translate_filenames");
+}
+
+/** ¿Hace falta el título de la obra? Solo lo usa Translate (.srt). */
+export function needsTitle(template) {
    return template.steps.some((s) => s.tool === "translate");
+}
+
+/**
+ * Agrega un paso: al final, salvo los que solo pueden ir primero (Traducir nombres), que van al
+ * principio. Devuelve la plantilla nueva.
+ */
+export function insertStep(template, step) {
+   const steps = FIRST_ONLY_TOOLS.has(step.tool) ? [step, ...template.steps] : [...template.steps, step];
+   return { ...template, steps };
 }

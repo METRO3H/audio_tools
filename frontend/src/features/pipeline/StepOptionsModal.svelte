@@ -17,6 +17,7 @@
    import Modal from "@shared/ui/Modal.svelte";
    import Field from "@shared/ui/Field.svelte";
    import Select from "@shared/ui/Select.svelte";
+   import SwitchField from "@shared/ui/SwitchField.svelte";
    import TranslationSettings from "@shared/components/TranslationSettings.svelte";
    import TranscribeOptionsFields from "@transcribe/TranscribeOptionsFields.svelte";
    import AudioToVideoOptionsFields from "@audio-to-video/AudioToVideoOptionsFields.svelte";
@@ -47,7 +48,7 @@
             .catch(() => (detectError = "No se pudieron detectar los encoders. Solo se ofrece CPU."))
             .finally(() => (detecting = false));
       }
-      if (step.tool === "translate") {
+      if (step.tool === "translate" || step.tool === "translate_filenames") {
          Promise.resolve()
             .then(() => bridge.list_prompt_languages())
             .then((l) => (languages = l ?? []))
@@ -57,7 +58,7 @@
 
    // Los modelos dependen de dónde corre el paso: los de /models o los del mediador.
    $effect(() => {
-      if (step.tool !== "translate") return;
+      if (step.tool !== "translate" && step.tool !== "translate_filenames") return;
       const remote = step.target === "remote";
       modelsHint = "";
       (async () => {
@@ -128,6 +129,30 @@
          <input id="step-translate-subfolder" type="text" bind:value={step.ui.outputSubfolder} placeholder="english" class={inputClass} />
       </Field>
       <p class="text-xs text-white/30">El título y la info de la obra se piden al ejecutar (cambian con cada obra).</p>
+   {:else if step.tool === "translate_filenames"}
+      <Field
+         label="Idioma de origen"
+         for="step-source-language"
+         help="El idioma de los nombres: decide qué prompt de nombres y qué glosario se usan (los mismos que en Translate)."
+      >
+         <Select
+            id="step-source-language"
+            value={step.ui.sourceLanguage}
+            options={languageOptions.length ? languageOptions : [{ value: "", label: "Sin idiomas con prompt" }]}
+            onchange={(v) => (step.ui.sourceLanguage = v)}
+         />
+      </Field>
+      <TranslationSettings {target} {models} store={step.ui.settings} noModelsLabel="Sin modelos" />
+      <span class="min-h-4 text-xs text-yellow-400">{modelsHint}</span>
+      <SwitchField
+         bind:checked={step.ui.confirm}
+         label="Pedir confirmación antes de renombrar"
+         help="Apagado, renombra solo y sigue con los demás pasos. Encendido, el pipeline se detiene a mostrar los nombres traducidos (editables) y sigue cuando los confirmas."
+      />
+      <p class="text-xs text-white/30">
+         Renombra en su lugar los archivos de todas las fuentes, una vez por nombre: los de audios/se y audios/noSe que se llaman
+         igual reciben el mismo nombre nuevo. La info del publisher se pide al ejecutar.
+      </p>
    {:else if step.tool === "optimize_image"}
       <OptimizeImageFields values={step.ui} />
    {:else if step.tool === "embed_subtitles"}

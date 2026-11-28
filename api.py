@@ -204,11 +204,18 @@ class _PipelineHost:
     def has_subtitles(self, path) -> bool:
         return has_subtitle_stream(config.FFPROBE_BIN, Path(path))
 
-    def translation_assets(self, language: str) -> tuple[str, str]:
+    def translation_assets(self, language: str, kind: str = "srt") -> tuple[str, str]:
         return (
-            translation_prompts.get_translation_prompt(language, "srt"),
+            translation_prompts.get_translation_prompt(language, kind),
             translation_prompts.get_glossary(language),
         )
+
+    def detect_language(self, text: str) -> str | None:
+        from core.lang_detect import detect_language
+        return detect_language(text)
+
+    def apply_renames(self, pairs: list[tuple[str, str]]) -> dict:
+        return self._api.apply_filename_renames([[old, new] for old, new in pairs])
 
     def best_encoder(self) -> str:
         available = self._api._encoder_probe.available()
@@ -783,6 +790,18 @@ class AudioToolsAPI:
 
     def cancel_pipeline(self) -> None:
         self._pipeline.cancel()
+
+    def approve_pipeline_renames(self, run_id: str, decisions: list) -> dict:
+        """
+        La confirmación del paso «Traducir nombres» (con «pedir confirmación»): decisions =
+        [{"key", "new", "apply"}], una por fila de la propuesta (`approval` del paso). Las que no
+        vienen o van con apply=False conservan su nombre. Nunca lanza: {"ok": True} o {"error"}.
+        """
+        try:
+            self._pipeline.approve(run_id, decisions)
+            return {"ok": True}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": describe_error(exc)}
 
     def resume_pipeline(self, run_id: str) -> dict:
         """Retoma una ejecución guardada desde su primer paso no terminado. Nunca lanza."""

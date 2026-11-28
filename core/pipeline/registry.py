@@ -387,9 +387,62 @@ EMBED_SUBTITLES = ToolDescriptor(
 )
 
 
+def _build_filenames(inputs, params, ctx):
+    """
+    `inputs["files"]`: las filas de core/pipeline/renames.translation_entries (no artefactos: el
+    paso no tiene entradas conectadas, trabaja sobre los archivos de las fuentes).
+    """
+    language = params.get("source_language", "")
+    prompt, glossary = ("", "")
+    if ctx.host is not None and language:
+        prompt, glossary = ctx.host.translation_assets(language, "filenames")
+    return {
+        "files": list(inputs.get("files", [])),
+        "raw_publisher_info": ctx.run_params.get("raw_publisher_info", ""),
+        "base_prompt": prompt,
+        "glossary": glossary,
+        "model": params.get("model", ""),
+        "n_gpu_layers": params.get("n_gpu_layers", 20),
+        "n_ctx": params.get("n_ctx", 4096),
+        "temperature": params.get("temperature", 0.3),
+        "target": _target(ctx),
+    }
+
+
+def _filenames_check(params):
+    problems = _translate_check(params)
+    if not isinstance(params.get("confirm", False), bool):
+        problems.append("«Pedir confirmación» debe ser sí o no.")
+    return problems
+
+
+# Va primero y renombra EN SU LUGAR los archivos de las fuentes (ver core/pipeline/renames.py y
+# runner._run_rename): no tiene entradas conectadas ni salida que otro paso pueda usar; los pasos
+# siguientes ya reciben las fuentes con los nombres nuevos. El runner lo maneja aparte: su plan y su
+# "salida completa" no tienen sentido (el nombre nuevo lo decide el modelo al ejecutar).
+TRANSLATE_FILENAMES = ToolDescriptor(
+    id="translate_filenames",
+    label="Traducir nombres de archivo",
+    inputs=(),
+    output=Port("none", "Archivos de las fuentes, renombrados", "none"),
+    primary="",
+    plan_method="",
+    run_method="run_translate_filenames_preview",
+    build=_build_filenames,
+    plan_items=lambda plan: [],
+    output_attrs=lambda params: {},
+    is_complete=lambda item, host: False,
+    remote="translation",
+    run_params=("raw_publisher_info",),
+    static_check=_filenames_check,
+)
+
+
 TOOLS: dict[str, ToolDescriptor] = {
-    t.id: t for t in (OPTIMIZE_IMAGE, AUDIO_TO_VIDEO, TRANSCRIBE, TRANSLATE, EMBED_SUBTITLES)
+    t.id: t for t in (TRANSLATE_FILENAMES, OPTIMIZE_IMAGE, AUDIO_TO_VIDEO, TRANSCRIBE, TRANSLATE, EMBED_SUBTITLES)
 }
+
+FIRST_ONLY_TOOLS = {"translate_filenames"}  # solo pueden ir como primer paso
 
 TOOL_PORTS = {t.id: tuple(p.name for p in t.inputs) for t in TOOLS.values()}
 REMOTE_TOOLS = {t.id for t in TOOLS.values() if t.remote}

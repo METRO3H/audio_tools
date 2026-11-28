@@ -25,7 +25,7 @@
    import IssueList from "./IssueList.svelte";
    import PipelineGraph from "./PipelineGraph.svelte";
    import { pipelineState } from "./pipelineState.svelte.js";
-   import { TOOL_ICONS, forSaving, needsRunParams } from "./pipelineTools.js";
+   import { TOOL_ICONS, forSaving, needsRunParams, needsTitle } from "./pipelineTools.js";
 
    let { template, tools, goBack, onEdit, onStarted } = $props();
 
@@ -118,10 +118,12 @@
 
          {#if needsRunParams(template)}
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-               <Field label="Título de la obra" for="run-title" help="Lo usa Translate para el título y la work info (igual que en la tool).">
-                  <input id="run-title" type="text" bind:value={rawTitle} class={inputClass} />
-               </Field>
-               <Field label="Info del publisher (opcional)" for="run-publisher" help="Texto libre con datos de la obra para la work info.">
+               {#if needsTitle(template)}
+                  <Field label="Título de la obra" for="run-title" help="Lo usa Translate para el título y la work info (igual que en la tool).">
+                     <input id="run-title" type="text" bind:value={rawTitle} class={inputClass} />
+                  </Field>
+               {/if}
+               <Field label="Info del publisher (opcional)" for="run-publisher" help="Texto libre con datos de la obra para la work info (Translate y Traducir nombres).">
                   <input id="run-publisher" type="text" bind:value={rawPublisherInfo} class={inputClass} />
                </Field>
             </div>
@@ -177,6 +179,12 @@
                            —
                         {:else if info.empty}
                            sin archivos
+                        {:else if step.tool === "translate_filenames"}
+                           {info.to_translate == null
+                              ? `${info.outputs ?? 0} archivo(s)`
+                              : info.to_translate
+                                ? `${info.to_translate} nombre(s) para traducir · los demás pasos usan los nombres nuevos`
+                                : "los nombres ya están en inglés: se omitirá"}
                         {:else}
                            {`${info.outputs ?? 0} archivo(s)`}{info.will_skip ? ` · ${info.will_skip} ya hecho(s), se omitirán` : ""}{info.unmatched?.length
                               ? ` · ${info.unmatched.length} sin pareja`

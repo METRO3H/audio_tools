@@ -67,7 +67,7 @@ def wait_run(api, run_id):
 def test_catalog_lists_the_tools_and_a_valid_reference_template(api):
     cat = api.get_pipeline_catalog()
     assert cat["schema_version"] == 1
-    assert [t["id"] for t in cat["tools"]] == ["optimize_image", "audio_to_video", "transcribe", "translate", "embed_subtitles"]
+    assert [t["id"] for t in cat["tools"]] == ["translate_filenames", "optimize_image", "audio_to_video", "transcribe", "translate", "embed_subtitles"]
     translate = next(t for t in cat["tools"] if t["id"] == "translate")
     assert translate["remote"] == "translation" and translate["run_params"] == ["raw_title", "raw_publisher_info"]
     assert api.validate_pipeline(cat["default_template"])["issues"][0]["message"].endswith("Elige un modelo de traducción.")
@@ -197,3 +197,24 @@ def test_remote_target_gives_up_if_the_mediator_stays_busy(api, monkeypatch):
     host = _host_with(api, [busy], monkeypatch)
     with pytest.raises(ValueError, match="ocupado"):
         host.remote_target("translation")
+
+
+def test_approve_renames_without_a_waiting_run_returns_an_error(api):
+    result = api.approve_pipeline_renames("nope", [])
+    assert "error" in result and "esperando" in result["error"]
+
+
+def test_host_reads_the_filenames_prompt_and_renames_with_the_tool(api, tmp_path, monkeypatch):
+    from api import _PipelineHost
+    from core.translation import prompts as translation_prompts
+
+    seen = []
+    monkeypatch.setattr(translation_prompts, "get_translation_prompt", lambda lang, kind: seen.append(kind) or "p")
+    monkeypatch.setattr(translation_prompts, "get_glossary", lambda lang: "g")
+    host = _PipelineHost(api)
+    assert host.translation_assets("japanese", "filenames") == ("p", "g")
+    assert seen == ["filenames"]
+    old = tmp_path / "あ.mp3"
+    old.write_text("x", encoding="utf-8")
+    result = host.apply_renames([(str(old), "Track.mp3")])
+    assert result["renamed"] == [{"old": str(old), "new": str(tmp_path / "Track.mp3")}]

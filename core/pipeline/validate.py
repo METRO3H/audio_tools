@@ -25,12 +25,14 @@ from pathlib import Path
 from core.models import (
     AudioToVideoOptions,
     EmbedSubtitlesOptions,
+    FilenamesOptions,
     OptimizeImageOptions,
     TranscribeOptions,
     TranslateOptions,
 )
 from core.pipeline.model import Template, parse_ref
-from core.pipeline.registry import TOOLS, Artifact, Context, join_keys
+from core.pipeline import renames
+from core.pipeline.registry import FIRST_ONLY_TOOLS, TOOLS, Artifact, Context, join_keys
 from core.pipeline.sources import apply_override, resolve_source
 
 _OPTIONS = {
@@ -40,6 +42,17 @@ _OPTIONS = {
     "translate": TranslateOptions,
     "embed_subtitles": EmbedSubtitlesOptions,
 }
+
+
+class _FilenamesCheck:
+    """FilenamesOptions con una fila de ejemplo: sin disco no hay archivos que pasarle."""
+
+    @staticmethod
+    def from_dict(options: dict):
+        return FilenamesOptions.from_dict({**options, "files": options.get("files") or [{"path": "C:/pipeline/x.mp3"}]})
+
+
+_OPTIONS["translate_filenames"] = _FilenamesCheck
 
 _PLACEHOLDER_EXT = {"audio": ".mp3", "video": ".mp4", "image": ".png", "subtitle": ".srt"}
 
@@ -92,9 +105,17 @@ def static_issues(template: Template) -> list[dict]:
     issues: list[dict] = []
     output_dirs: dict[str, str] = {}
 
-    for step in template.steps:
+    for index, step in enumerate(template.steps):
         desc = TOOLS[step.tool]
         name = step.label or desc.label
+
+        if step.tool in FIRST_ONLY_TOOLS and index != 0:
+            issues.append(_issue(
+                "error",
+                f"«{name}» tiene que ser el primer paso: renombra los archivos de las fuentes antes "
+                "de que los use cualquier otro.",
+                step=step.id,
+            ))
 
         for port in desc.ports_for(step.params):
             ref = step.inputs.get(port.name)
@@ -250,6 +271,13 @@ def preview(template: Template, base_folder: str, overrides: dict | None = None,
                 info["will_skip"] = (
                     sum(1 for it in items if desc.is_complete(it, host)) if step.on_existing == "skip" else 0
                 )
+
+        if step.tool == "translate_filenames":
+            gs = renames.groups(renames.source_paths({sid: {"artifacts": [a.to_dict() for a in r.artifacts]}
+                                                      for sid, r in resolved.items()}))
+            info["outputs"] = sum(len(g["paths"]) for g in gs)
+            detect = getattr(host, "detect_language", None)
+            info["to_translate"] = len(renames.translation_entries(gs, detect)) if detect else None
 
         out = [Artifact(a.path, desc.output.kind, a.key, desc.output_attrs(step.params)) for a in primary]
         keys[f"step:{step.id}"] = out

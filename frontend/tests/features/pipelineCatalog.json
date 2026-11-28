@@ -2,6 +2,23 @@
   "schema_version": 1,
   "tools": [
     {
+      "id": "translate_filenames",
+      "label": "Traducir nombres de archivo",
+      "inputs": [],
+      "output": {
+        "name": "none",
+        "label": "Archivos de las fuentes, renombrados",
+        "kind": "none",
+        "many": true,
+        "required": true,
+        "formats": null
+      },
+      "remote": "translation",
+      "run_params": [
+        "raw_publisher_info"
+      ]
+    },
+    {
       "id": "optimize_image",
       "label": "Optimizar imagen",
       "inputs": [

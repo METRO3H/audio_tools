@@ -35,7 +35,9 @@
       SOURCE_RULES,
       SUBTITLE_FOLDERS,
       TOOL_ICONS,
+      FIRST_ONLY_TOOLS,
       forSaving,
+      insertStep,
       moveStep,
       newSource,
       newStep,
@@ -63,7 +65,12 @@
    const shapeError = $derived(validation.error);
    const stepHasError = (id) => issues.some((i) => i.step === id && i.level === "error");
 
-   const toolOptions = $derived(Object.values(tools).map((t) => ({ value: t.id, label: t.label })));
+   // Traducir nombres va una sola vez (y primero): si ya está, no se ofrece otra vez.
+   const toolOptions = $derived(
+      Object.values(tools)
+         .filter((t) => !FIRST_ONLY_TOOLS.has(t.id) || !tpl.steps.some((s) => s.tool === t.id))
+         .map((t) => ({ value: t.id, label: t.label })),
+   );
    const kindOptions = Object.keys(SOURCE_RULES).map((k) => ({ value: k, label: KIND_LABELS[k] }));
 
    // ── Fuentes ──────────────────────────────────────────────────────────────────
@@ -122,7 +129,7 @@
          const best = [...options].reverse().find((o) => o.value.startsWith("step:")) ?? options[0];
          if (best && port.required) step.inputs[port.name] = best.value;
       }
-      tpl.steps = [...tpl.steps, step];
+      tpl = insertStep(tpl, step);
    }
 
    function connect(step, port, ref) {
@@ -395,6 +402,12 @@
                         </div>
                      </header>
 
+                     {#if step.tool === "translate_filenames"}
+                        <p class="text-xs text-white/40">
+                           Va antes que todo: traduce los nombres de los archivos de las fuentes y los renombra en su lugar.
+                           Los pasos siguientes ya trabajan con los nombres nuevos.
+                        </p>
+                     {/if}
                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {#each tool.inputs as port (port.name)}
                            <Field label="{port.label}{port.required ? '' : ' (opcional)'}" for="in-{step.id}-{port.name}" class="min-w-0">
@@ -418,13 +431,15 @@
                               onchange={(v) => (step.target = v)}
                            />
                         {/if}
-                        <SegmentedControl
-                           label="Qué hacer con lo ya hecho en el paso {index + 1}"
-                           size="sm"
-                           value={step.on_existing}
-                           options={[{ value: "skip", label: "Omitir lo ya hecho" }, { value: "overwrite", label: "Rehacer todo" }]}
-                           onchange={(v) => (step.on_existing = v)}
-                        />
+                        {#if !FIRST_ONLY_TOOLS.has(step.tool)}
+                           <SegmentedControl
+                              label="Qué hacer con lo ya hecho en el paso {index + 1}"
+                              size="sm"
+                              value={step.on_existing}
+                              options={[{ value: "skip", label: "Omitir lo ya hecho" }, { value: "overwrite", label: "Rehacer todo" }]}
+                              onchange={(v) => (step.on_existing = v)}
+                           />
+                        {/if}
                         <button type="button" class="text-xs text-indigo-400 hover:text-indigo-300" onclick={() => (editing = index)}>
                            Opciones…
                         </button>
