@@ -1,6 +1,7 @@
 """Respuestas del mediador: creación de jobs y descubrimiento UDP (sin red)."""
 
 import json
+import socket
 
 import pytest
 import requests
@@ -15,10 +16,18 @@ from core.network.mediator_client import (
 )
 
 
-class FakeSocket:
-    """Sustituye socket.socket en discover_mediator: contesta `reply` desde 10.0.0.5."""
+TIMEOUT = object()  # en `replies`: esa espera vence sin respuesta (el aviso se perdió)
 
-    reply = b""
+
+class FakeSocket:
+    """
+    Sustituye socket.socket en discover_mediator. `replies` es lo que va devolviendo recvfrom, en
+    orden: bytes (una respuesta desde 10.0.0.5), TIMEOUT o una excepción. Agotada la lista, ya nadie
+    contesta. `sent` junta los destinos de cada envío.
+    """
+
+    replies: list = []
+    sent: list = []
 
     def __init__(self, *a, **k):
         pass
@@ -26,14 +35,24 @@ class FakeSocket:
     def setsockopt(self, *a):
         pass
 
+    def ioctl(self, *a):
+        pass
+
     def settimeout(self, t):
         pass
 
     def sendto(self, data, addr):
-        pass
+        FakeSocket.sent.append(addr)
 
     def recvfrom(self, n):
-        return FakeSocket.reply, ("10.0.0.5", 50000)
+        if not FakeSocket.replies:
+            raise socket.timeout()
+        item = FakeSocket.replies.pop(0)
+        if item is TIMEOUT:
+            raise socket.timeout()
+        if isinstance(item, BaseException):
+            raise item
+        return item, ("10.0.0.5", 50000)
 
     def close(self):
         pass
@@ -42,11 +61,56 @@ class FakeSocket:
 @pytest.fixture
 def udp(monkeypatch):
     monkeypatch.setattr(mediator_client.socket, "socket", FakeSocket)
+    # Tiempos cortos: con un recvfrom que vence al instante, el bucle real giraría 3 s.
+    monkeypatch.setattr(mediator_client, "DISCOVERY_TIMEOUT", 0.05)
+    monkeypatch.setattr(mediator_client, "DISCOVERY_RESEND_INTERVAL", 0.0)
+    monkeypatch.setattr(mediator_client, "_last_found", None)
+    FakeSocket.replies = []
+    FakeSocket.sent = []
     return FakeSocket
 
 
+MEDIATOR = json.dumps({"service": "audiotools-mediator", "port": 8765}).encode()
+BROADCAST = ("255.255.255.255", mediator_client.DISCOVERY_PORT)
+
+
 def test_discovery_returns_the_mediator_that_answered(udp):
-    udp.reply = json.dumps({"service": "audiotools-mediator", "port": 8765}).encode()
+    udp.replies = [MEDIATOR]
+    assert discover_mediator() == DiscoveredMediator(host="10.0.0.5", port=8765)
+    assert udp.sent == [BROADCAST]
+
+
+def test_discovery_resends_until_the_mediator_answers(udp):
+    # Por Wi-Fi los primeros avisos se pierden: hay que volver a mandarlo, no solo esperar más.
+    udp.replies = [TIMEOUT, TIMEOUT, MEDIATOR]
+    assert discover_mediator() == DiscoveredMediator(host="10.0.0.5", port=8765)
+    assert udp.sent == [BROADCAST] * 3
+
+
+def test_discovery_gives_up_after_the_timeout(udp):
+    assert discover_mediator(timeout=0.05) is None
+    assert len(udp.sent) > 1
+
+
+def test_discovery_keeps_waiting_after_an_answer_that_is_not_the_mediator(udp):
+    udp.replies = [b'{"service": "otro", "port": 1}', MEDIATOR]
+    assert discover_mediator() == DiscoveredMediator(host="10.0.0.5", port=8765)
+
+
+def test_discovery_asks_the_last_mediator_directly_too(udp):
+    udp.replies = [MEDIATOR]
+    discover_mediator()
+    udp.sent.clear()
+    udp.replies = [MEDIATOR]
+    discover_mediator()
+    assert udp.sent == [("10.0.0.5", mediator_client.DISCOVERY_PORT), BROADCAST]
+
+
+def test_a_closed_port_on_the_last_mediator_does_not_stop_the_search(udp):
+    # Windows avisa "puerto inalcanzable" como ConnectionResetError en recvfrom.
+    udp.replies = [MEDIATOR]
+    discover_mediator()
+    udp.replies = [ConnectionResetError(10054, "reset"), MEDIATOR]
     assert discover_mediator() == DiscoveredMediator(host="10.0.0.5", port=8765)
 
 
@@ -65,7 +129,7 @@ def test_discovery_returns_the_mediator_that_answered(udp):
 def test_discovery_ignores_any_invalid_answer(udp, reply):
     # Cualquier equipo de la red puede contestar al broadcast: una respuesta rara no debe
     # lanzar (api._check_mediator la llama fuera de su try y promete no lanzar nunca).
-    udp.reply = reply
+    udp.replies = [reply]
     assert discover_mediator() is None
 
 

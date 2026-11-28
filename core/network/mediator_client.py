@@ -17,6 +17,7 @@ import json
 import re
 import threading
 import socket
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
@@ -26,7 +27,11 @@ import websocket as ws_lib
 
 DISCOVERY_MAGIC = b"AUDIOTOOLS_DISCOVER?"
 DISCOVERY_PORT = 50505  # debe coincidir con config.UDP_DISCOVERY_PORT del mediador
-DISCOVERY_TIMEOUT = 2.0
+# Por Wi-Fi los broadcast no se confirman ni se reenvían y muchos se pierden (medido: uno solo
+# llegaba 1 de cada 10 veces; el mediador contesta en ~0,05 s cuando le llega). Por eso no se
+# espera más, sino que se REENVÍA el aviso cada DISCOVERY_RESEND_INTERVAL hasta DISCOVERY_TIMEOUT.
+DISCOVERY_TIMEOUT = 5.0
+DISCOVERY_RESEND_INTERVAL = 0.3
 DEFAULT_HTTP_TIMEOUT = 15.0
 UPLOAD_SLOW_NOTICE_INTERVAL = 1200.0
 
@@ -66,23 +71,66 @@ class DiscoveredMediator:
     port: int
 
 
-def discover_mediator(timeout: float = DISCOVERY_TIMEOUT) -> DiscoveredMediator | None:
+# El último mediador encontrado en esta sesión de la app: cada búsqueda le pregunta también a él
+# directo (unicast, que no se pierde como el broadcast). Si cambió de IP, lo encuentra el broadcast.
+_last_found: DiscoveredMediator | None = None
+
+
+def discover_mediator(timeout: float | None = None) -> DiscoveredMediator | None:
     """
-    Manda un broadcast UDP con el magic que espera el mediador y
-    espera su respuesta. Devuelve ``None`` si no contesta a tiempo —
-    eso es un estado normal (todavía no lo prendiste), no un error.
+    Manda el magic que espera el mediador por broadcast UDP (y directo al último mediador
+    encontrado), reenviándolo cada DISCOVERY_RESEND_INTERVAL hasta que contesta o pasa `timeout`
+    (por defecto DISCOVERY_TIMEOUT). Las respuestas que no son del mediador se ignoran y se sigue
+    esperando. Devuelve ``None`` si no contesta a tiempo — eso es un estado normal (todavía no lo
+    prendiste), no un error.
     """
+    global _last_found
+    total = DISCOVERY_TIMEOUT if timeout is None else timeout
+    destinations = [("255.255.255.255", DISCOVERY_PORT)]
+    if _last_found is not None:
+        destinations.insert(0, (_last_found.host, DISCOVERY_PORT))
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    sock.settimeout(timeout)
+    if hasattr(socket, "SIO_UDP_CONNRESET"):
+        # Windows: si el último mediador ya no escucha, su "puerto inalcanzable" no debe cortar
+        # la espera de las respuestas al broadcast.
+        try:
+            sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        except (OSError, AttributeError, ValueError):
+            pass
+    deadline = time.monotonic() + total
+    next_send = 0.0
     try:
-        sock.sendto(DISCOVERY_MAGIC, ("255.255.255.255", DISCOVERY_PORT))
-        data, addr = sock.recvfrom(1024)
-    except (socket.timeout, OSError):
-        return None
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                return None
+            if now >= next_send:
+                for dest in destinations:
+                    try:
+                        sock.sendto(DISCOVERY_MAGIC, dest)
+                    except OSError:
+                        pass  # sin red, o esa ruta no existe: se prueba en el próximo envío
+                next_send = now + DISCOVERY_RESEND_INTERVAL
+            wait = max(0.001, min(next_send, deadline) - time.monotonic())
+            sock.settimeout(wait)
+            try:
+                data, addr = sock.recvfrom(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                time.sleep(wait)  # p. ej. nada se pudo enviar todavía: sin esto, giraría en vacío
+                continue
+            found = _parse_discovery_reply(data, addr)
+            if found is not None:
+                _last_found = found
+                return found
     finally:
         sock.close()
 
+
+def _parse_discovery_reply(data: bytes, addr) -> DiscoveredMediator | None:
     try:
         payload = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
