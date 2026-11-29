@@ -43,7 +43,43 @@ def slideshow_opts(tmp_path, **extra):
 
 def test_loop_duration_is_n_times_the_step():
     assert slideshow.loop_duration(5, 20, 1.5) == 92.5
-    assert slideshow.loop_duration(1, 20, 1.5) == 18.5
+    assert slideshow.loop_duration(2, 20, 1.5) == 37
+
+
+def test_a_single_image_loops_for_two_slides_with_motion_and_one_without():
+    assert slideshow.loop_duration(1, 20, 1.5) == 40
+    assert slideshow.loop_duration(1, 20, 1.5, motion=False) == 20
+
+
+def test_a_single_image_zooms_in_and_out_without_fading_into_itself():
+    f = slideshow.build_filter(1, "1280x720", 24, 10, 1)
+    # Sin fundidos ni recorte: un solo tramo de 2·D (480 cuadros) que es directamente la salida.
+    assert "xfade" not in f and "split[s0a]" not in f
+    assert "loop=loop=479:size=1" in f and f.endswith("trim=end_frame=480,setpts=PTS-STARTPTS,fps=24,format=yuv420p[out]")
+    assert f.count("perspective=") == 1 and "cos(2*PI*in/480)" in f
+    still = slideshow.build_filter(1, "1280x720", 24, 10, 1, motion=False)
+    assert "perspective" not in still and "xfade" not in still and "loop=loop=239:size=1" in still
+
+
+def test_the_single_image_motion_is_seamless_and_stays_inside_the_frame():
+    import math
+
+    z_expr, x_expr, y_expr = slideshow._breathing_window(480)
+
+    def ev(e, frame):
+        return eval(e.replace("in", str(frame)), {"W": 1920.0, "H": 1080.0, "cos": math.cos, "PI": math.pi,
+                                                  "__builtins__": {}})
+
+    zooms = [ev(z_expr, n) for n in range(480)]
+    assert zooms[0] == 1.0 and math.isclose(max(zooms), 1.1) and zooms.index(max(zooms)) == 240
+    # El cuadro que seguiría al último es igual al primero: el loop no salta.
+    assert math.isclose(ev(z_expr, 480), zooms[0])
+    # Paso pequeño y parejo en todo el recorrido, incluido el empalme (último → primero).
+    steps = [abs(b - a) for a, b in zip(zooms, zooms[1:] + [zooms[0]])]
+    assert max(steps) < 0.001
+    for n in (0, 120, 240, 479):
+        z, x = ev(z_expr, n), ev(x_expr, n)
+        assert -1e-9 <= x and x + 1920 / z <= 1920 + 1e-9
 
 
 def test_the_filter_closes_the_loop_on_the_first_image():

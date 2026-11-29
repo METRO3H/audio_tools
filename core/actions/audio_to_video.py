@@ -155,7 +155,9 @@ class AudioToVideoAction:
             items.append(AudioToVideoItem(i, path, duration, output, output.exists()))
 
         if config.slideshow:
-            loop = slideshow.loop_duration(len(config.background_images), config.slide_seconds, config.transition_seconds)
+            loop = slideshow.loop_duration(
+                len(config.background_images), config.slide_seconds, config.transition_seconds, config.motion,
+            )
             return AudioToVideoPlan(output_dir, items, tuple(config.background_images), loop)
         return AudioToVideoPlan(output_dir, items)
 
