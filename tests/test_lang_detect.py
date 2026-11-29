@@ -36,11 +36,60 @@ def test_long_romaji_is_flagged_by_low_english_confidence():
     assert reason is not None and "ingles" in reason
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Falso positivo conocido: la heurística de romaji marca frases cortas en inglés "
-           "cuyas palabras terminan todas en vocal o 'n' (p. ej. 'Hello everyone'). "
-           "Al refinar la heurística, este test pasará y xfail estricto avisará.",
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Inglés corto con todas las palabras terminadas en vocal o "n" (antes se marcaban).
+        "Hello everyone",
+        "Welcome home.",
+        "Welcome home, Boku-kun.",
+        "I see.",
+        "Come on.",
+        "Here you go.",
+        "See you.",
+        "Go on~",
+        "Go go go",
+        "No, no~",
+        "No~no~",
+        "Me too~",
+        "So intense~",
+        "One more time~",
+        "Zero zero zero~",
+        "Inside me.",
+        "There there~",
+        # Lo que el prompt manda conservar: honoríficos, tratamientos y sonidos.
+        "Onee-chan~",
+        "Onee-san",
+        "Mama, Mama~",
+        "Haa... haa...",
+        "Ahaha, ahaha",
+        "Hehe~ hehe",
+        "Fufu, fufu~",
+        "Chu~ chu~ chu~",
+        "Nn~ nn~",
+    ],
 )
-def test_short_english_ending_in_vowels_is_not_flagged():
-    assert untranslated_reason("Hello everyone") is None
+def test_short_english_and_kept_terms_are_not_flagged(text):
+    assert untranslated_reason(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Konnichiwa minna",
+        "Daijoubu desu",
+        "Kimochi ii",
+        "Sugoi, sugoi",
+        "Chotto matte",
+        "Yamete kudasai",
+        "Iku iku~",
+        "Dame dame",
+        "Yosshi yosshi",
+        "Nee, nee~",
+        "Hai, hai",
+        "Boku no chinpo",
+        "Onee-chan, sugoi",
+    ],
+)
+def test_short_romaji_stays_flagged(text):
+    assert "romaji" in untranslated_reason(text)

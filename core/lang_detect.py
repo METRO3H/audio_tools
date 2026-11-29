@@ -89,14 +89,60 @@ _MIN_WORDS_FOR_LINGUA = 4
 # menos 2 tokens porque una sola palabra (un nombre propio, un "Hurry"
 # suelto) es ambigua en cualquier direccion y mejor dejarla pasar.
 _WORD_RE = re.compile(r"[a-zA-Z']+")
-_VOWEL_OR_N = set("aeioun")
+
+# Esa regla sola ("toda palabra termina en vocal o n") marcaba inglés correcto muy común en
+# estos subtítulos: "Welcome home.", "I see.", "Come on.", "Here you go." — reintentos que nunca
+# podían salir bien. Ahora una palabra solo cuenta como romaji si se puede escribir ENTERA con
+# moras japonesas en Hepburn (ka, shi, tsu, cha, kya, n, consonante doble antes de mora...). El
+# inglés casi siempre se cae ahí: l, v, c, th, "ti", "si", grupos de consonantes ("Welcome",
+# "time", "inside", "please"). Lo que sí encaja en Hepburn y es inglés va en la lista de abajo.
+_GEMINATE = r"(?:k(?=k)|s(?=s)|t(?=t)|p(?=p)|t(?=ch)|c(?=ch))?"
+_MORA = (
+    r"(?:[aeiou]|[kgnbpmr][aeiou]|h[aeio]|fu|[sz][aueo]|[td][aeo]|y[auo]|w[ao]"
+    r"|j[aiueo]|ch[aiueo]|sh[aiueo]|tsu|[kgnhbpmr]y[auo]|n)"
+)
+_HEPBURN_WORD_RE = re.compile(rf"^(?:{_GEMINATE}{_MORA})+$")
+
+# Palabras inglesas que también encajan en Hepburn (sacadas de subtítulos ya traducidos de este
+# tipo de contenido). Si aparece una, la línea se considera inglés. No están las que además son
+# partículas o palabras japonesas frecuentes (no, to, so, me, de, mo...): esas van en
+# _NEUTRAL_WORDS, que no decide nada en ninguna dirección.
+_ENGLISH_HEPBURN_WORDS = frozenset("""
+    you are be been go make made take taken too here see seen one some someone anyone into again an
+    in on she he home man men woman women use sure date mean done same fun soon open tongue gonna
+    gotta house pen intense tense tease age hope happen shake semen hate change gone ago gotten
+    wake awake woke name run ran button minute game mine massage message manage pain reason hide
+    ate eaten beaten pose refuse shape raise noise bite tea sense idea shame rape area moan chin
+    ten joke zero ride rude gaze sea join onto choose chose urine rare rate wore won base demon
+    machine upon hero opinion main begin began rotten inn image rope rain gene genre measure noon
+    aware homemade bare pie puke bun poison dare dominate insane bone ache zone none nine tone
+    son sun gun ruin moon pure hum ease more
+""".split())
+
+# Ni romaji ni inglés a efectos de esta regla: honoríficos, tratamientos y nombres que el
+# prompt de traducción manda conservar tal cual ("Onee-chan", "Mama", "Boku-kun"), y palabras
+# cortas ambiguas entre los dos idiomas. Se ignoran; deciden las demás palabras de la línea.
+_NEUTRAL_WORDS = frozenset("""
+    chan kun san sama tan senpai sensei onee onii oneechan oniichan oneesan oniisan neesan niisan
+    neechan niichan mama papa boku shota no to so me do a i o e u
+""".split())
+
+# Gemidos, risas y respiraciones que el prompt permite romanizar ("Haa...", "Fufu~", "Ahaha",
+# "Chu~", "Nn~"). "Hai" (はい) NO entra: es romaji de verdad.
+_SOUND_RE = re.compile(
+    r"^(?:[aeiou]?(?:(?:ha)+a*|(?:he)+e*|(?:hi)+i*|(?:fu)+u*)|a+|o+|u+|n+|m+|chu+)$"
+)
 
 
 def _looks_like_short_romaji(text: str) -> bool:
-    tokens = _WORD_RE.findall(text)
+    tokens = [t.lower() for t in _WORD_RE.findall(text)]
     if len(tokens) < 2:
         return False
-    return all(t[-1].lower() in _VOWEL_OR_N for t in tokens)
+    if not all(_HEPBURN_WORD_RE.match(t) for t in tokens):
+        return False
+    if any(t in _ENGLISH_HEPBURN_WORDS for t in tokens):
+        return False
+    return any(t not in _NEUTRAL_WORDS and not _SOUND_RE.match(t) for t in tokens)
 
 
 def untranslated_reason(text: str) -> str | None:
