@@ -223,6 +223,7 @@ class ModelManager:
     """
 
     _LINE_MARKER = re.compile(r"(?m)^\s*\d+\s*:")
+    _CONTEXT_ID_RE = re.compile(r"(?m)^\s*\d+\s*:\s?")
     _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
     # Qwen3 (y algunos otros modelos con "modo pensamiento") reconocen este
@@ -325,6 +326,17 @@ class ModelManager:
 
     # ── Helper compartido: una sola llamada al modelo + parseo ─────────────
 
+    @staticmethod
+    def _max_tokens_for(n_items: int) -> int:
+        """
+        Tope de tokens de una respuesta con n_items líneas. Una línea traducida promedia ~13
+        tokens (medido sobre subtítulos reales con el tokenizer de Sugoi/Qwen), así que el tope
+        deja margen de sobra para líneas largas, pero corta a un modelo que entra en bucle en vez
+        de dejarlo generar hasta llenar el contexto (a ~1 token/s, minutos perdidos). Si se corta,
+        las líneas que falten se reintentan como cualquier otra que no volvió.
+        """
+        return config.TRANSLATION_MAX_TOKENS_BASE + config.TRANSLATION_MAX_TOKENS_PER_LINE * n_items
+
     def _call_model(
         self,
         items: dict[int, str],
@@ -362,9 +374,18 @@ class ModelManager:
         intento normal) para no diluir el mensaje con una advertencia
         que todavia no aplica.
         """
-        block_text = "\n".join(f"{i}: {t}" for i, t in items.items())
+        # Al modelo se le numera cada llamada 1..N, no con el índice global del .srt: el tokenizer
+        # de Qwen parte los números en dígitos sueltos, así que "1234: " cuesta el doble que
+        # "4: " — y el modelo repite ese número en cada línea que genera (~7% menos tokens de
+        # salida, medido sobre subtítulos reales). Se vuelve a los ids reales al parsear.
+        local_to_id = {n: i for n, i in enumerate(items, start=1)}
+        local_items = {n: items[i] for n, i in local_to_id.items()}
+        block_text = "\n".join(f"{n}: {t}" for n, t in local_items.items())
         user_message = block_text
         if context:
+            # El contexto va sin números: con los ids globales se mezclaría con la numeración
+            # local del bloque (el modelo tendería a seguir contando desde el contexto).
+            context = self._CONTEXT_ID_RE.sub("", context)
             user_message = (
                 f"[Previous translated context]:\n{context}\n\n"
                 f"[Block to translate]:\n{block_text}"
@@ -381,7 +402,7 @@ class ModelManager:
                 {"role": "user", "content": user_message + self._NO_THINK_SUFFIX},
             ],
             temperature=temperature,
-            max_tokens=-1,
+            max_tokens=self._max_tokens_for(len(items)),
             stream=True,
         )
         raw, tokens = self._consume_stream(
@@ -389,8 +410,8 @@ class ModelManager:
             on_stream=on_stream,
             on_line_progress=on_line_progress,
         )
-        parsed = self._parse_block(raw, items)
-        return {p["id"]: p["text"] for p in parsed}, tokens
+        parsed = self._parse_block(raw, local_items)
+        return {local_to_id[p["id"]]: p["text"] for p in parsed}, tokens
 
     # ── Traduccion de textos cortos e independientes (chapters/filenames) ──
 

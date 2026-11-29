@@ -181,9 +181,9 @@ class RemoteLlamaBackend:
         # propio.
         system_prompt = messages[0]["content"]
         user_message = messages[1]["content"]
-        return self._stream_with_reconnect(system_prompt, user_message, temperature)
+        return self._stream_with_reconnect(system_prompt, user_message, temperature, max_tokens)
 
-    def _stream_with_reconnect(self, system_prompt, user_message, temperature):
+    def _stream_with_reconnect(self, system_prompt, user_message, temperature, max_tokens=-1):
         reconnects = 0
         while True:
             if reconnects:
@@ -191,6 +191,7 @@ class RemoteLlamaBackend:
             try:
                 yield from self._client.generate(
                     system_prompt, user_message, temperature, progress=self._progress,
+                    max_tokens=max_tokens,
                 )
                 return
             except MediatorConnectionLost as exc:

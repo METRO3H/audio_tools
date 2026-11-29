@@ -431,7 +431,7 @@ class MediatorClient:
 
     def generate(
         self, system_prompt: str, user_message: str, temperature: float,
-        progress: dict | None = None,
+        progress: dict | None = None, max_tokens: int = -1,
     ) -> Iterator[dict]:
         """
         Manda {"type": "generate", ...} por la sesión ya abierta con
@@ -451,6 +451,9 @@ class MediatorClient:
         "blocks"}) — solo para la barra de progreso de la terminal del mediador; un mediador
         viejo lo ignora.
 
+        max_tokens: tope de tokens de la respuesta; solo se manda si es positivo. Un mediador
+        viejo lo ignora y genera sin tope, como antes.
+
         Un corte de conexión sale como MediatorConnectionLost (reintentable); un error que
         reporta el mediador, como MediatorError.
         """
@@ -465,6 +468,8 @@ class MediatorClient:
         }
         if progress:
             payload["progress"] = progress
+        if max_tokens > 0:
+            payload["max_tokens"] = max_tokens
         self._send(payload)
 
         while True:

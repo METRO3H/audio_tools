@@ -43,6 +43,7 @@ class FakeMediator:
         self.closed = 0
         self.released = 0
         self.progress_seen = []
+        self.max_tokens_seen = []
         self.status = {"state": "idle", "job_id": None}
         self.create_errors = []
 
@@ -65,8 +66,9 @@ class FakeMediator:
         self.released += 1
         return {}
 
-    def generate(self, system_prompt, user_message, temperature, progress=None):
+    def generate(self, system_prompt, user_message, temperature, progress=None, max_tokens=-1):
         self.progress_seen.append(progress)
+        self.max_tokens_seen.append(max_tokens)
         step = self.plan.pop(0) if self.plan else "ok"
         if step == "drop":
             yield {"choices": [{"delta": {"content": "1: MEDIO"}}]}
@@ -173,11 +175,20 @@ def test_progress_travels_with_each_generate():
     assert fake.progress_seen == [{"label": "a.srt · bloque 2/5", "block": 2, "blocks": 5}]
 
 
+def test_block_calls_send_a_token_cap_to_the_mediator():
+    fake = FakeMediator(["ok"])
+    manager = ModelManager(backend=backend_with(fake))
+    manager.load("m.gguf", 0, 2048)
+    manager.translate_block([{"id": 1, "text": "hola"}], "", "sys")
+    assert fake.max_tokens_seen == [ModelManager._max_tokens_for(1)]
+    assert fake.max_tokens_seen[0] > 0
+
+
 # ── TranslateRunner: checkpoint por bloque ───────────────────────────────
 
 
 class BlockBackend(FakeBackendBase):
-    """Responde cada línea del bloque con "<id>: EN <id>"; cuenta las llamadas; puede cancelar
+    """Responde cada línea del bloque con "<n>: EN <texto original>"; cuenta las llamadas; puede cancelar
     al runner en la llamada número `cancel_at` (1-based)."""
 
     def __init__(self, cancel_at=None):
@@ -190,8 +201,8 @@ class BlockBackend(FakeBackendBase):
         if self.cancel_at and self.calls == self.cancel_at:
             self.runner.cancel()
         user = messages[1]["content"].split("[Block to translate]:\n")[-1]
-        lines = [l.split(":", 1)[0].strip() for l in user.splitlines() if ":" in l and l.split(":", 1)[0].strip().isdigit()]
-        text = "\n".join(f"{i}: EN {i}" for i in lines) or "info"
+        rows = [l.split(":", 1) for l in user.splitlines() if ":" in l and l.split(":", 1)[0].strip().isdigit()]
+        text = "\n".join(f"{n.strip()}: EN {t.strip()}" for n, t in rows) or "info"
         return self.stream(text)
 
 
@@ -240,7 +251,7 @@ def test_a_cancelled_file_resumes_at_the_block_where_it_stopped(tmp_path, small_
     out, second, logs = run_queue(tmp_path, again)
     assert second == {"succeeded": 1, "cancelled": False}
     assert again.calls == 1  # solo el bloque 3: ni work info ni los bloques ya hechos
-    assert "EN 1" in out.read_text(encoding="utf-8") and "EN 6" in out.read_text(encoding="utf-8")
+    assert "EN linea 1" in out.read_text(encoding="utf-8") and "EN linea 6" in out.read_text(encoding="utf-8")
     assert not checkpoint.path_for(out).exists()  # se borra al escribir el .srt
     assert any("Reanudando desde el bloque 3/3" in l for l in logs)
 

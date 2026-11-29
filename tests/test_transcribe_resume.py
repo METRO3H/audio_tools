@@ -107,6 +107,15 @@ def test_generate_sends_the_progress_only_when_there_is_one(ws):
     assert ws["ws"].sent[0]["progress"] == {"label": "a"} and "progress" not in ws["ws"].sent[1]
 
 
+def test_generate_sends_max_tokens_only_when_positive(ws):
+    ws["ws"] = FakeWs([{"type": "ready"}, {"type": "result"}, {"type": "result"}])
+    client = MediatorClient("10.0.0.5", 9000)
+    client.open_translate_session("/translate/jobs/j1/ws")
+    list(client.generate("s", "u", 0.3, max_tokens=400))
+    list(client.generate("s", "u", 0.3))
+    assert ws["ws"].sent[0]["max_tokens"] == 400 and "max_tokens" not in ws["ws"].sent[1]
+
+
 # ── RemoteWhisperRunner ──────────────────────────────────────────────────
 
 

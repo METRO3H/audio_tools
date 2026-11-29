@@ -68,9 +68,11 @@ def test_one_bad_line_retries_only_that_run_with_context_and_higher_temperature(
     retry = backend.calls[1]
     assert retry["temperature"] == pytest.approx(0.3 + config.TRANSLATION_RETRY_TEMPERATURE_BUMP)
     user_msg = retry["messages"][1]["content"]
-    assert "[Previous translated context]" in user_msg and "1: Good morning to you all" in user_msg
+    assert "[Previous translated context]" in user_msg and "Good morning to you all" in user_msg
     assert ModelManager._RETRY_LANGUAGE_REMINDER.strip() in user_msg
-    assert "2: " in user_msg and "3: " not in user_msg.split("[Block to translate]:")[1]
+    # el tramo reintentado es solo la línea 2 (い), renumerada como "1:" para el modelo
+    block = user_msg.split("[Block to translate]:")[1]
+    assert "1: い" in block and "う" not in block and "2: " not in block
 
 
 def test_majority_bad_retries_full_block_but_keeps_lines_that_were_already_good():
@@ -81,6 +83,42 @@ def test_majority_bad_retries_full_block_but_keeps_lines_that_were_already_good(
 
     assert stats["full_block_retried"] is True and stats["model_calls"] == 2
     assert texts(result) == {1: "Good day everyone", 2: "Thank you very much", 3: "Fine thanks a lot"}
+
+
+def test_model_sees_local_numbering_and_ids_map_back():
+    """Al modelo se le numera cada llamada 1..N (los ids globales cuestan más tokens) y el
+    contexto va sin números; el resultado vuelve con los ids reales del .srt."""
+    lines = [{"id": 101, "text": "あ"}, {"id": 102, "text": "い"}]
+    mgr, backend = manager(["1: Good morning to you all\n2: Hello my dear friends"])
+    result, _ = mgr.translate_block(lines, "99: Previous line here\n100: Another one", "SYS")
+    assert texts(result) == {101: "Good morning to you all", 102: "Hello my dear friends"}
+    ctx, block = _parts(backend.calls[0])
+    assert "1: あ" in block and "2: い" in block and "101" not in block
+    assert "Previous line here" in ctx and "99" not in ctx and "100" not in ctx
+
+
+def test_local_numbering_maps_back_when_model_drops_a_line():
+    """Si el modelo omite una línea, las que sí devolvió se asignan a su id real (no por orden)."""
+    lines = [{"id": 101, "text": "あ"}, {"id": 102, "text": "い"}, {"id": 103, "text": "う"}]
+    mgr, _ = manager(["1: Good morning to you all\n3: Thank you very much indeed",
+                      "1: Hello my dear friends"])
+    result, _ = mgr.translate_block(lines, "", "SYS")
+    assert texts(result) == {101: "Good morning to you all", 102: "Hello my dear friends",
+                             103: "Thank you very much indeed"}
+
+
+def test_block_calls_carry_a_token_cap():
+    mgr, backend = manager([GOOD])
+    seen = []
+    original = backend.create_chat_completion
+
+    def spy(messages, temperature, max_tokens=-1, stream=True):
+        seen.append(max_tokens)
+        return original(messages, temperature, max_tokens, stream)
+
+    backend.create_chat_completion = spy
+    mgr.translate_block(LINES, "", "SYS")
+    assert seen == [config.TRANSLATION_MAX_TOKENS_BASE + 3 * config.TRANSLATION_MAX_TOKENS_PER_LINE]
 
 
 def _parts(call):
@@ -112,10 +150,10 @@ def test_exactly_half_bad_retries_each_separate_run_not_the_full_block():
     ctx1, block1 = _parts(backend.calls[1])
     ctx2, block2 = _parts(backend.calls[2])
     assert ctx1 == ""                               # el 1er tramo no tiene buenas antes
-    assert "1: " in block1 and "3: " not in block1
-    assert "3: " in block2 and "1: " not in block2
+    assert "あ" in block1 and "う" not in block1
+    assert "う" in block2 and "あ" not in block2
     # el contexto del 2do tramo lleva las buenas anteriores, no la línea mala 1
-    assert "2: Hello my dear friends" in ctx2 and "Konnichiwa" not in ctx2
+    assert "Hello my dear friends" in ctx2 and "Konnichiwa" not in ctx2
 
 
 def test_run_context_keeps_only_the_last_context_lines_of_input_plus_good_ones():
@@ -126,7 +164,7 @@ def test_run_context_keeps_only_the_last_context_lines_of_input_plus_good_ones()
     mgr.translate_block(LINES, context, "SYS", temperature=0.3, source_language="japanese")
 
     ctx, _ = _parts(backend.calls[1])
-    for kept in ("ctx tres", "ctx cuatro", "1: Good morning to you all", "2: Hello my dear friends"):
+    for kept in ("ctx tres", "ctx cuatro", "Good morning to you all", "Hello my dear friends"):
         assert kept in ctx
     for dropped in ("ctx uno", "ctx dos"):
         assert dropped not in ctx

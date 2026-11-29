@@ -84,11 +84,11 @@ class FakeBackend(FakeBackendBase):
     def create_chat_completion(self, messages, temperature, max_tokens=-1, stream=True):
         self.calls += 1
         user = messages[-1]["content"]
-        # Formato real de _call_model: "0: texto\n1: texto..." (ids desde 0, ver
-        # model_manager.py); la respuesta esperada es ese mismo formato.
+        # Formato real de _call_model: "1: texto\n2: texto..." (numeración local de cada
+        # llamada, ver model_manager.py); se responde en ese mismo formato con el texto original.
         import re
-        ids = re.findall(r"^(\d+): ", user, re.MULTILINE)
-        return self.stream("\n".join(f"{i}: {self.prefix}{i}" for i in ids))
+        rows = re.findall(r"^(\d+): (.*)$", user, re.MULTILINE)
+        return self.stream("\n".join(f"{i}: {self.prefix}{t}" for i, t in rows))
 
 
 class Capture(EventCapture):
@@ -130,8 +130,8 @@ def test_preview_ready_has_every_file_with_original_and_translated_titles(tmp_pa
     out_files = preview[0]["files"]
     assert [f["name"] for f in out_files] == ["a.mp4", "b.mp4"]
     rows = out_files[0]["chapters"]
-    assert rows[0]["original_title"] == "Introducción" and rows[0]["translated_title"] == "EN: 0"
-    assert rows[1]["original_title"] == "Desarrollo" and rows[1]["translated_title"] == "EN: 1"
+    assert rows[0]["original_title"] == "Introducción" and rows[0]["translated_title"] == "EN: Introducción"
+    assert rows[1]["original_title"] == "Desarrollo" and rows[1]["translated_title"] == "EN: Desarrollo"
     assert rows[0]["start"] == 0.0 and rows[0]["end"] == 60.0
 
 

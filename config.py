@@ -29,6 +29,11 @@ TRANSLATION_TEMPERATURE   = 0.3
 TRANSLATION_BLOCK_SIZE    = 15
 TRANSLATION_CONTEXT_LINES = 4
 
+# Tope de tokens de cada respuesta de traduccion por lineas (bloques, reintentos,
+# chapters/filenames): BASE + PER_LINE * lineas pedidas. Ver ModelManager._max_tokens_for.
+TRANSLATION_MAX_TOKENS_BASE     = 48
+TRANSLATION_MAX_TOKENS_PER_LINE = 48
+
 # Cuanto subir la temperatura en los reintentos de translate_block (bloque
 # completo / tramo contiguo) respecto de TRANSLATION_TEMPERATURE — a la
 # misma temperatura, reintentar el mismo prompt tiende a reproducir la
